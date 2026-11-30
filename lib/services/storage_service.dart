@@ -3,10 +3,67 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:isar/isar.dart';
 import 'package:path_provider/path_provider.dart';
+import '../models/daily_stats.dart';
 import '../models/deck.dart';
 import '../models/flashcard.dart';
 
+class MirrorHealthStatus {
+  final bool internalOk;
+  final bool downloadOk;
+  final bool externalOk;
+  final DateTime? lastBackupAt;
+  final String? downloadError;
+  final int schemaVersion;
+
+  const MirrorHealthStatus({
+    this.internalOk = false,
+    this.downloadOk = false,
+    this.externalOk = false,
+    this.lastBackupAt,
+    this.downloadError,
+    this.schemaVersion = StorageService.currentSchemaVersion,
+  });
+
+  MirrorHealthStatus copyWith({
+    bool? internalOk,
+    bool? downloadOk,
+    bool? externalOk,
+    DateTime? lastBackupAt,
+    String? downloadError,
+    bool clearDownloadError = false,
+    int? schemaVersion,
+  }) {
+    return MirrorHealthStatus(
+      internalOk: internalOk ?? this.internalOk,
+      downloadOk: downloadOk ?? this.downloadOk,
+      externalOk: externalOk ?? this.externalOk,
+      lastBackupAt: lastBackupAt ?? this.lastBackupAt,
+      downloadError: clearDownloadError ? null : (downloadError ?? this.downloadError),
+      schemaVersion: schemaVersion ?? this.schemaVersion,
+    );
+  }
+}
+
+class _BackupCandidate {
+  final File file;
+  final String sourceLabel;
+  final String jsonContent;
+  final int score;
+  final DateTime? exportedAt;
+
+  const _BackupCandidate({
+    required this.file,
+    required this.sourceLabel,
+    required this.jsonContent,
+    required this.score,
+    required this.exportedAt,
+  });
+}
+
 class StorageService {
+  static const int currentSchemaVersion = 3;
+  static const String _downloadMirrorDir = '/storage/emulated/0/Download/KawaiiFlashcards';
+
   Isar? _isar;
   final List<Deck> _webDecks = [];
   int _webIdCounter = 1;
@@ -15,6 +72,17 @@ class StorageService {
   String? autoRestoreSource;
   int autoRestoredDeckCount = 0;
   int autoRestoredCardCount = 0;
+
+  // Sidecar mémoire pour les échecs de cartes (clé: "<deckNameLower>::<frontTrim>")
+  final Map<String, List<int>> _cardFailStats = {};
+
+  // Queue d'écriture sérialisée et coalescente pour éviter toute race condition sur .tmp
+  Future<void>? _mirrorInFlight;
+  bool _hasQueuedMirrorWrite = false;
+  bool _queuedAllowEmptyOverwrite = false;
+
+  MirrorHealthStatus _mirrorHealth = const MirrorHealthStatus();
+  MirrorHealthStatus get mirrorHealth => _mirrorHealth;
 
   Isar? get isar => _isar;
   bool get hasIsar => _isar != null && !kIsWeb;
@@ -25,14 +93,22 @@ class StorageService {
     }
   }
 
-  /// Initialise l'instance Isar avec les schémas, sécurité de verrou et miroir JSON
+  @visibleForTesting
+  void configureDirectoryForTest(String path) {
+    _storageDirectoryPath = path;
+  }
+
+  @visibleForTesting
+  Future<void> runPreMigrationSnapshotIfNeededForTest(String path) =>
+      _runPreMigrationSnapshotIfNeeded(path);
+
+  @visibleForTesting
+  Future<void> restoreBestMirrorForTest(String path) =>
+      _checkAndAutoRestoreMirror(path);
+
+  /// Initialise l'instance Isar avec garde pré-migration, sécurité de verrou et miroir JSON v3
   Future<void> init({String? customPath}) async {
     if (kIsWeb) {
-      return;
-    }
-
-    if (Isar.instanceNames.contains('default')) {
-      _isar = Isar.getInstance('default');
       return;
     }
 
@@ -50,6 +126,15 @@ class StorageService {
     }
     _storageDirectoryPath = path;
 
+    await _loadCardStatsSidecar(path);
+    await _runPreMigrationSnapshotIfNeeded(path);
+
+    if (Isar.instanceNames.contains('default')) {
+      _isar = Isar.getInstance('default');
+      await _checkAndAutoRestoreMirror(path);
+      return;
+    }
+
     try {
       _isar = await Isar.open(
         [DeckSchema, FlashcardSchema],
@@ -59,7 +144,6 @@ class StorageService {
     } catch (e) {
       debugPrint('Isar.open primary error: $e. Tentative de réouverture propre sans suppression de base...');
       try {
-        // Nettoyage UNIQUEMENT du fichier de lock si un arrêt brusque a eu lieu, JAMAIS du fichier de données .isar
         final lockFile = File('$path/default.isar.lock');
         if (await lockFile.exists()) {
           await lockFile.delete();
@@ -70,15 +154,147 @@ class StorageService {
           name: 'default',
         );
       } catch (e2) {
-        debugPrint('Isar recovery error: $e2. Bascule en mode mémoire de secours.');
+        debugPrint('Isar recovery error: $e2. Mise en quarantaine et réouverture...');
+        try {
+          final dbFile = File('$path/default.isar');
+          if (await dbFile.exists()) {
+            final ts = DateTime.now().millisecondsSinceEpoch;
+            await dbFile.rename('$path/default.isar.quarantine_$ts.bak');
+          }
+          _isar = await Isar.open(
+            [DeckSchema, FlashcardSchema],
+            directory: path,
+            name: 'default',
+          );
+        } catch (e3) {
+          debugPrint('Isar quarantine reopen error: $e3. Bascule en mode mémoire de secours.');
+        }
       }
     }
 
-    // Auto-restauration depuis le miroir JSON si la base est vide
+    // Auto-restauration multi-sources si la base est vide
     await _checkAndAutoRestoreMirror(path);
+    await _writeSchemaVersion(path, currentSchemaVersion);
   }
 
-  /// Vérifie si la base est vide et auto-restaure depuis le miroir JSON permanent (interne ou externe persistant)
+  /// Sauvegarde de sûreté pré-migration avant montée de version.
+  Future<void> _runPreMigrationSnapshotIfNeeded(String path) async {
+    try {
+      final schemaFile = File('$path/schema_version.json');
+      int previousVersion = 0;
+      if (await schemaFile.exists()) {
+        try {
+          final parsed = jsonDecode(await schemaFile.readAsString());
+          if (parsed is Map && parsed['version'] is num) {
+            previousVersion = (parsed['version'] as num).toInt();
+          }
+        } catch (_) {}
+      }
+
+      if (previousVersion < currentSchemaVersion) {
+        final isarFile = File('$path/default.isar');
+        final snapshotIsar = File('$path/default.isar.pre_v$currentSchemaVersion.bak');
+        if (await isarFile.exists() && !await snapshotIsar.exists()) {
+          await isarFile.copy(snapshotIsar.path);
+        }
+
+        final mirrorFile = File('$path/vault_backup.json');
+        final snapshotMirror = File('$path/vault_backup.pre_v$currentSchemaVersion.json');
+        if (await mirrorFile.exists() && !await snapshotMirror.exists()) {
+          await mirrorFile.copy(snapshotMirror.path);
+        }
+
+        await _writeSchemaVersion(path, currentSchemaVersion);
+      }
+    } catch (e) {
+      debugPrint('Pre-migration snapshot error: $e');
+    }
+  }
+
+  Future<void> _writeSchemaVersion(String path, int version) async {
+    try {
+      final tmp = File('$path/schema_version.json.tmp');
+      final target = File('$path/schema_version.json');
+      await tmp.writeAsString(
+        jsonEncode({
+          'version': version,
+          'updatedAt': DateTime.now().toIso8601String(),
+        }),
+        flush: true,
+      );
+      await tmp.rename(target.path);
+    } catch (_) {}
+  }
+
+  /// Évalue les candidats de sauvegarde et retourne le plus riche et valide.
+  Future<_BackupCandidate?> _selectBestBackupCandidate(String path) async {
+    final List<MapEntry<File, String>> probes = [
+      MapEntry(File('$path/vault_backup.json'), 'interne'),
+      MapEntry(File('$path/vault_backup.prev.json'), 'interne (précédent)'),
+      MapEntry(File('$_downloadMirrorDir/vault_backup.json'), 'Download/KawaiiFlashcards'),
+    ];
+
+    try {
+      final extDir = await getExternalStorageDirectory();
+      if (extDir != null) {
+        probes.add(MapEntry(File('${extDir.path}/vault_backup.json'), 'stockage externe'));
+      }
+    } catch (_) {}
+
+    _BackupCandidate? best;
+    for (final probe in probes) {
+      try {
+        if (!await probe.key.exists()) continue;
+        final content = await probe.key.readAsString();
+        if (content.trim().isEmpty) continue;
+
+        final parsed = jsonDecode(content);
+        if (parsed is! Map<String, dynamic>) continue;
+        final decks = parsed['decks'];
+        if (decks is! List || decks.isEmpty) continue;
+
+        int totalCards = 0;
+        int totalReps = 0;
+        for (final d in decks) {
+          if (d is Map && d['cards'] is List) {
+            final cList = d['cards'] as List;
+            totalCards += cList.length;
+            for (final c in cList) {
+              if (c is Map && c['reps'] is num) {
+                totalReps += (c['reps'] as num).toInt();
+              }
+            }
+          }
+        }
+        final score = totalCards * 1000 + totalReps * 10 + decks.length;
+        final exportedAtStr = parsed['exportedAt'] as String?;
+        final exportedAt = exportedAtStr != null ? DateTime.tryParse(exportedAtStr) : null;
+
+        final candidate = _BackupCandidate(
+          file: probe.key,
+          sourceLabel: probe.value,
+          jsonContent: content,
+          score: score,
+          exportedAt: exportedAt,
+        );
+
+        if (best == null) {
+          best = candidate;
+        } else if (candidate.score > best.score) {
+          best = candidate;
+        } else if (candidate.score == best.score &&
+            candidate.exportedAt != null &&
+            (best.exportedAt == null || candidate.exportedAt!.isAfter(best.exportedAt!))) {
+          best = candidate;
+        }
+      } catch (_) {
+        // Candidat corrompu ou illisible : ignoré silencieusement
+      }
+    }
+    return best;
+  }
+
+  /// Vérifie si la base est vide et auto-restaure depuis le meilleur miroir JSON
   Future<void> _checkAndAutoRestoreMirror(String path) async {
     try {
       final existing = await getAllDecks();
@@ -86,60 +302,17 @@ class StorageService {
         return;
       }
 
-      File? candidateFile;
-      String? sourceDesc;
-
-      // 1. Chercher dans le miroir interne privé
-      final internalMirror = File('$path/vault_backup.json');
-      if (await internalMirror.exists()) {
-        final content = await internalMirror.readAsString();
-        if (content.trim().isNotEmpty) {
-          candidateFile = internalMirror;
-          sourceDesc = 'interne';
-        }
-      }
-
-      // 2. Si non trouvé, chercher dans le dossier externe persistant Download/KawaiiFlashcards
-      if (candidateFile == null) {
-        final downloadDir = Directory('/storage/emulated/0/Download/KawaiiFlashcards');
-        final extFile = File('${downloadDir.path}/vault_backup.json');
-        if (await extFile.exists()) {
-          final content = await extFile.readAsString();
-          if (content.trim().isNotEmpty) {
-            candidateFile = extFile;
-            sourceDesc = 'Download/KawaiiFlashcards';
-          }
-        }
-      }
-
-      // 3. Si toujours non trouvé, chercher dans getExternalStorageDirectory()
-      if (candidateFile == null) {
-        try {
-          final extDir = await getExternalStorageDirectory();
-          if (extDir != null) {
-            final extFile = File('${extDir.path}/vault_backup.json');
-            if (await extFile.exists()) {
-              final content = await extFile.readAsString();
-              if (content.trim().isNotEmpty) {
-                candidateFile = extFile;
-                sourceDesc = 'stockage externe';
-              }
-            }
-          }
-        } catch (_) {}
-      }
-
-      if (candidateFile != null) {
-        final jsonStr = await candidateFile.readAsString();
-        final stats = await importFullBackupJson(jsonStr);
+      final candidate = await _selectBestBackupCandidate(path);
+      if (candidate != null) {
+        final stats = await importFullBackupJson(candidate.jsonContent);
         final dAdded = stats['decksAdded'] ?? 0;
         final cAdded = stats['cardsAdded'] ?? 0;
         if (dAdded > 0 || cAdded > 0) {
           didAutoRestoreFromMirror = true;
-          autoRestoreSource = sourceDesc;
+          autoRestoreSource = candidate.sourceLabel;
           autoRestoredDeckCount = dAdded;
           autoRestoredCardCount = cAdded;
-          debugPrint('Auto-restauration réussie depuis $sourceDesc: $stats');
+          debugPrint('Auto-restauration réussie depuis ${candidate.sourceLabel}: $stats');
         }
       }
     } catch (e) {
@@ -147,85 +320,253 @@ class StorageService {
     }
   }
 
-  /// Restaure manuellement la base depuis le miroir externe dans Download/KawaiiFlashcards ou stockage externe
-  Future<Map<String, int>?> restoreFromExternalMirror() async {
+  /// Restaure manuellement la base depuis le miroir externe (ou le meilleur candidat disponible)
+  Future<Map<String, int>?> restoreFromExternalMirror({
+    void Function(Map<String, dynamic> streakData)? onStreakImport,
+    void Function(Map<String, dynamic> settingsData)? onSettingsImport,
+    void Function(Map<String, dynamic> statsData)? onStatsImport,
+  }) async {
     try {
       File? candidateFile;
-      final downloadDir = Directory('/storage/emulated/0/Download/KawaiiFlashcards');
-      final extFile = File('${downloadDir.path}/vault_backup.json');
+      final extFile = File('$_downloadMirrorDir/vault_backup.json');
       if (await extFile.exists()) {
         candidateFile = extFile;
       } else {
-        final extDir = await getExternalStorageDirectory();
-        if (extDir != null) {
-          final altFile = File('${extDir.path}/vault_backup.json');
-          if (await altFile.exists()) {
-            candidateFile = altFile;
+        try {
+          final extDir = await getExternalStorageDirectory();
+          if (extDir != null) {
+            final altFile = File('${extDir.path}/vault_backup.json');
+            if (await altFile.exists()) {
+              candidateFile = altFile;
+            }
           }
-        }
+        } catch (_) {}
       }
 
       if (candidateFile == null) return null;
       final jsonStr = await candidateFile.readAsString();
       if (jsonStr.trim().isEmpty) return null;
-      return await importFullBackupJson(jsonStr);
+      return await importFullBackupJson(
+        jsonStr,
+        onStreakImport: onStreakImport,
+        onSettingsImport: onSettingsImport,
+        onStatsImport: onStatsImport,
+      );
     } catch (e) {
       debugPrint('Erreur restoreFromExternalMirror: $e');
       return null;
     }
   }
 
-  /// Écrit une sauvegarde miroir atomique sur le disque local (interne ET externe persistant)
-  Future<void> _writeMirrorBackup() async {
+  /// Met en file une écriture miroir sérialisée (coalescente) pour éviter toute concurrence.
+  void _enqueueMirrorBackup({bool allowEmptyOverwrite = false}) {
     if (kIsWeb) return;
+    _hasQueuedMirrorWrite = true;
+    if (allowEmptyOverwrite) {
+      _queuedAllowEmptyOverwrite = true;
+    }
+    _mirrorInFlight ??= _drainMirrorQueue();
+  }
+
+  Future<void> _drainMirrorQueue() async {
     try {
-      final path = _storageDirectoryPath;
-      if (path == null) return;
+      while (_hasQueuedMirrorWrite) {
+        final allowEmpty = _queuedAllowEmptyOverwrite;
+        _hasQueuedMirrorWrite = false;
+        _queuedAllowEmptyOverwrite = false;
+        await writeMirrorBackupNow(allowEmptyOverwrite: allowEmpty);
+      }
+    } finally {
+      _mirrorInFlight = null;
+    }
+  }
+
+  /// Attend la fin de toute écriture miroir en attente.
+  Future<void> flushMirrorBackup() async {
+    if (_mirrorInFlight != null) {
+      await _mirrorInFlight;
+    } else if (_hasQueuedMirrorWrite) {
+      _mirrorInFlight = _drainMirrorQueue();
+      await _mirrorInFlight;
+    }
+  }
+
+  /// Écrit une sauvegarde miroir atomique avec rotation `.prev.json` et Bouclier Anti-Écrasement.
+  /// Retourne `false` si bloquée par le bouclier anti-écrasement.
+  Future<bool> writeMirrorBackupNow({bool allowEmptyOverwrite = false}) async {
+    if (kIsWeb) return false;
+    final path = _storageDirectoryPath;
+    if (path == null) return false;
+
+    try {
+      if (!await Directory(path).exists()) return false;
+      final currentDecks = await getAllDecks();
+      final targetFile = File('$path/vault_backup.json');
+
+      // Bouclier Anti-Écrasement : refuser qu'une base vide écrase un miroir non vide
+      if (currentDecks.isEmpty && !allowEmptyOverwrite && await targetFile.exists()) {
+        try {
+          final existingContent = await targetFile.readAsString();
+          final parsed = jsonDecode(existingContent);
+          if (parsed is Map && parsed['decks'] is List && (parsed['decks'] as List).isNotEmpty) {
+            debugPrint('Anti-Wipe Shield: écrasement du miroir non vide bloqué.');
+            return false;
+          }
+        } catch (_) {}
+      }
 
       final jsonStr = await exportFullBackupJson();
 
-      // 1. Écriture atomique dans le dossier privé interne
+      // Rotation anti-corruption : sauvegarder l'ancien miroir valide en .prev.json
+      if (await targetFile.exists()) {
+        try {
+          final existingContent = await targetFile.readAsString();
+          final parsed = jsonDecode(existingContent);
+          if (parsed is Map && parsed['decks'] is List) {
+            final prevTmp = File('$path/vault_backup.prev.json.tmp');
+            final prevFile = File('$path/vault_backup.prev.json');
+            await prevTmp.writeAsString(existingContent, flush: true);
+            await prevTmp.rename(prevFile.path);
+          }
+        } catch (_) {}
+      }
+
+      // 1. Écriture atomique interne
       final tmpFile = File('$path/vault_backup.json.tmp');
       await tmpFile.writeAsString(jsonStr, flush: true);
-      final targetFile = File('$path/vault_backup.json');
       await tmpFile.rename(targetFile.path);
 
-      // 2. Écriture miroir dans le dossier externe persistant Download/KawaiiFlashcards
+      bool downloadOk = false;
+      String? downloadError;
+      bool externalOk = false;
+
+      // 2. Écriture miroir Download/KawaiiFlashcards
       try {
-        final downloadDir = Directory('/storage/emulated/0/Download/KawaiiFlashcards');
+        final downloadDir = Directory(_downloadMirrorDir);
         if (!await downloadDir.exists()) {
           await downloadDir.create(recursive: true);
         }
-        final extFile = File('${downloadDir.path}/vault_backup.json');
-        await extFile.writeAsString(jsonStr, flush: true);
+        final extTmp = File('$_downloadMirrorDir/vault_backup.json.tmp');
+        final extFile = File('$_downloadMirrorDir/vault_backup.json');
+        await extTmp.writeAsString(jsonStr, flush: true);
+        await extTmp.rename(extFile.path);
+        downloadOk = true;
       } catch (e) {
+        downloadError = e.toString();
         debugPrint('Miroir Download: $e');
       }
 
-      // 3. Écriture miroir dans getExternalStorageDirectory()
+      // 3. Écriture miroir getExternalStorageDirectory()
       try {
         final extDir = await getExternalStorageDirectory();
         if (extDir != null) {
+          final extTmp = File('${extDir.path}/vault_backup.json.tmp');
           final extFile = File('${extDir.path}/vault_backup.json');
-          await extFile.writeAsString(jsonStr, flush: true);
+          await extTmp.writeAsString(jsonStr, flush: true);
+          await extTmp.rename(extFile.path);
+          externalOk = true;
         }
       } catch (e) {
         debugPrint('Miroir getExternalStorageDirectory: $e');
       }
+
+      _mirrorHealth = _mirrorHealth.copyWith(
+        internalOk: true,
+        downloadOk: downloadOk,
+        externalOk: externalOk,
+        lastBackupAt: DateTime.now(),
+        downloadError: downloadError,
+        clearDownloadError: downloadError == null,
+      );
+      return true;
     } catch (e) {
       debugPrint('Erreur écriture miroir JSON: $e');
+      _mirrorHealth = _mirrorHealth.copyWith(internalOk: false);
+      return false;
+    }
+  }
+
+  // --- Sidecar atomique pour `failTimestamps` des cartes ---
+
+  static String _cardStatsKey(String deckName, String front) =>
+      '${deckName.trim().toLowerCase()}::${front.trim()}';
+
+  Future<void> _loadCardStatsSidecar(String path) async {
+    try {
+      final file = File('$path/card_stats.json');
+      if (!await file.exists()) return;
+      final content = await file.readAsString();
+      if (content.trim().isEmpty) return;
+      final parsed = jsonDecode(content);
+      if (parsed is Map) {
+        _cardFailStats.clear();
+        for (final entry in parsed.entries) {
+          if (entry.value is List) {
+            _cardFailStats[entry.key.toString()] = (entry.value as List)
+                .whereType<num>()
+                .map((e) => e.toInt())
+                .toList();
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('Erreur lecture card_stats.json: $e');
+    }
+  }
+
+  Future<void> _saveCardStatsSidecar() async {
+    final path = _storageDirectoryPath;
+    if (kIsWeb || path == null) return;
+    try {
+      if (!await Directory(path).exists()) return;
+      final tmp = File('$path/card_stats.json.tmp');
+      final target = File('$path/card_stats.json');
+      await tmp.writeAsString(jsonEncode(_cardFailStats), flush: true);
+      await tmp.rename(target.path);
+    } catch (e) {
+      debugPrint('Erreur écriture card_stats.json: $e');
+    }
+  }
+
+  void _hydrateCardStats(Flashcard card, {String? deckName}) {
+    final dName = deckName ?? card.deck.value?.name ?? '';
+    if (dName.isEmpty) return;
+    final key = _cardStatsKey(dName, card.front);
+    final stored = _cardFailStats[key];
+    if (stored != null && stored.isNotEmpty) {
+      final merged = <int>{...card.failTimestamps, ...stored}.toList()..sort();
+      card.failTimestamps = merged;
+    }
+  }
+
+  void _syncCardStatsToMemory(Flashcard card, {String? deckName}) {
+    final dName = deckName ?? card.deck.value?.name ?? '';
+    if (dName.isEmpty) return;
+    final key = _cardStatsKey(dName, card.front);
+    if (card.failTimestamps.isEmpty) {
+      _cardFailStats.remove(key);
+    } else {
+      _cardFailStats[key] = List<int>.from(card.failTimestamps)..sort();
     }
   }
 
   /// Récupère tous les paquets
   Future<List<Deck>> getAllDecks() async {
     if (!hasIsar) {
+      for (final d in _webDecks) {
+        for (final c in d.webCards) {
+          _hydrateCardStats(c, deckName: d.name);
+        }
+      }
       return List.unmodifiable(_webDecks);
     }
     try {
       final decks = await _isar!.decks.where().findAll();
       for (var deck in decks) {
         await deck.cards.load();
+        for (final c in deck.cards) {
+          _hydrateCardStats(c, deckName: deck.name);
+        }
       }
       return decks;
     } catch (e) {
@@ -247,7 +588,7 @@ class StorageService {
         ..mode = mode
         ..createdAt = DateTime.now();
       _webDecks.add(newDeck);
-      _writeMirrorBackup();
+      _enqueueMirrorBackup();
       return newDeck;
     }
 
@@ -265,7 +606,7 @@ class StorageService {
       await _isar!.decks.put(newDeck);
     });
 
-    _writeMirrorBackup();
+    _enqueueMirrorBackup();
     return newDeck;
   }
 
@@ -274,6 +615,7 @@ class StorageService {
     final clean = newName.trim();
     if (clean.isEmpty) return false;
     if (clean == deck.name) return true;
+    final oldName = deck.name;
 
     if (!hasIsar) {
       final conflict = _webDecks.any((d) => d.id != deck.id && d.name.toLowerCase() == clean.toLowerCase());
@@ -281,7 +623,12 @@ class StorageService {
       final target = _webDecks.where((d) => d.id == deck.id).firstOrNull ?? deck;
       target.name = clean;
       deck.name = clean;
-      _writeMirrorBackup();
+      for (final c in target.webCards) {
+        _cardFailStats.remove(_cardStatsKey(oldName, c.front));
+        _syncCardStatsToMemory(c, deckName: clean);
+      }
+      await _saveCardStatsSidecar();
+      _enqueueMirrorBackup();
       return true;
     }
 
@@ -294,18 +641,25 @@ class StorageService {
       deck.name = clean;
       await _isar!.decks.put(actual);
     });
-    _writeMirrorBackup();
+
+    final cards = await getCardsForDeck(deck.id);
+    for (final c in cards) {
+      _cardFailStats.remove(_cardStatsKey(oldName, c.front));
+      _syncCardStatsToMemory(c, deckName: clean);
+    }
+    await _saveCardStatsSidecar();
+    _enqueueMirrorBackup();
     return true;
   }
 
-  /// Met à jour un paquet
+  /// Met à jour un paquet (préserve createdAt)
   Future<void> updateDeck(Deck deck) async {
     if (!hasIsar) {
       final idx = _webDecks.indexWhere((d) => d.id == deck.id);
       if (idx != -1) {
         _webDecks[idx] = deck;
       }
-      _writeMirrorBackup();
+      _enqueueMirrorBackup();
       return;
     }
 
@@ -314,16 +668,24 @@ class StorageService {
       actual.name = deck.name;
       actual.mode = deck.mode;
       actual.isActive = deck.isActive;
+      actual.createdAt = deck.createdAt;
       await _isar!.decks.put(actual);
     });
-    _writeMirrorBackup();
+    _enqueueMirrorBackup();
   }
 
   /// Supprime un paquet et toutes ses cartes associées
   Future<void> deleteDeck(Id deckId) async {
     if (!hasIsar) {
+      final target = _webDecks.where((d) => d.id == deckId).firstOrNull;
+      if (target != null) {
+        for (final c in target.webCards) {
+          _cardFailStats.remove(_cardStatsKey(target.name, c.front));
+        }
+      }
       _webDecks.removeWhere((d) => d.id == deckId);
-      _writeMirrorBackup();
+      await _saveCardStatsSidecar();
+      _enqueueMirrorBackup(allowEmptyOverwrite: _webDecks.isEmpty);
       return;
     }
 
@@ -331,25 +693,37 @@ class StorageService {
     if (deck == null) return;
 
     await deck.cards.load();
+    for (final c in deck.cards) {
+      _cardFailStats.remove(_cardStatsKey(deck.name, c.front));
+    }
     final cardIds = deck.cards.map((c) => c.id).toList();
 
     await _isar!.writeTxn(() async {
       await _isar!.flashcards.deleteAll(cardIds);
       await _isar!.decks.delete(deckId);
     });
-    _writeMirrorBackup();
+    await _saveCardStatsSidecar();
+    final remaining = await getAllDecks();
+    _enqueueMirrorBackup(allowEmptyOverwrite: remaining.isEmpty);
   }
 
   /// Récupère toutes les cartes d'un paquet
   Future<List<Flashcard>> getCardsForDeck(Id deckId) async {
     if (!hasIsar) {
       final deck = _webDecks.where((d) => d.id == deckId).firstOrNull;
-      return deck?.webCards.toList() ?? [];
+      if (deck == null) return [];
+      for (final c in deck.webCards) {
+        _hydrateCardStats(c, deckName: deck.name);
+      }
+      return deck.webCards.toList();
     }
 
     final deck = await _isar!.decks.get(deckId);
     if (deck == null) return [];
     await deck.cards.load();
+    for (final c in deck.cards) {
+      _hydrateCardStats(c, deckName: deck.name);
+    }
     return deck.cards.toList();
   }
 
@@ -362,6 +736,7 @@ class StorageService {
           card.id = _webIdCounter++;
         }
         card.deck.value = targetDeck;
+        _syncCardStatsToMemory(card, deckName: targetDeck.name);
         if (!targetDeck.webCards.contains(card)) {
           targetDeck.webCards.add(card);
         }
@@ -369,6 +744,8 @@ class StorageService {
           deck.webCards.add(card);
         }
       }
+      await _saveCardStatsSidecar();
+      _enqueueMirrorBackup();
       return;
     }
 
@@ -378,6 +755,7 @@ class StorageService {
       for (var card in cards) {
         card.deck.value = targetDeck;
         await card.deck.save();
+        _syncCardStatsToMemory(card, deckName: targetDeck.name);
       }
     });
 
@@ -385,7 +763,8 @@ class StorageService {
     if (deck != targetDeck) {
       await deck.cards.load();
     }
-    _writeMirrorBackup();
+    await _saveCardStatsSidecar();
+    _enqueueMirrorBackup();
   }
 
   /// Sauvegarde ou met à jour une seule carte
@@ -394,8 +773,10 @@ class StorageService {
       if (card.deck.value != null) {
         card.deck.value!.webCards.removeWhere((c) => c.id == card.id);
         card.deck.value!.webCards.add(card);
+        _syncCardStatsToMemory(card, deckName: card.deck.value!.name);
       }
-      _writeMirrorBackup();
+      await _saveCardStatsSidecar();
+      _enqueueMirrorBackup();
       return;
     }
 
@@ -403,7 +784,10 @@ class StorageService {
       await _isar!.flashcards.put(card);
       await card.deck.save();
     });
-    _writeMirrorBackup();
+    await card.deck.load();
+    _syncCardStatsToMemory(card, deckName: card.deck.value?.name);
+    await _saveCardStatsSidecar();
+    _enqueueMirrorBackup();
   }
 
   /// Sauvegarde ou met à jour plusieurs cartes
@@ -413,9 +797,11 @@ class StorageService {
         if (card.deck.value != null) {
           card.deck.value!.webCards.removeWhere((c) => c.id == card.id);
           card.deck.value!.webCards.add(card);
+          _syncCardStatsToMemory(card, deckName: card.deck.value!.name);
         }
       }
-      _writeMirrorBackup();
+      await _saveCardStatsSidecar();
+      _enqueueMirrorBackup();
       return;
     }
 
@@ -425,32 +811,62 @@ class StorageService {
         await card.deck.save();
       }
     });
-    _writeMirrorBackup();
+    for (final card in cards) {
+      await card.deck.load();
+      _syncCardStatsToMemory(card, deckName: card.deck.value?.name);
+    }
+    await _saveCardStatsSidecar();
+    _enqueueMirrorBackup();
   }
 
   /// Supprime une carte
   Future<void> deleteCard(Id cardId) async {
     if (!hasIsar) {
       for (var d in _webDecks) {
+        final removed = d.webCards.where((c) => c.id == cardId).toList();
+        for (final c in removed) {
+          _cardFailStats.remove(_cardStatsKey(d.name, c.front));
+        }
         d.webCards.removeWhere((c) => c.id == cardId);
       }
-      _writeMirrorBackup();
+      await _saveCardStatsSidecar();
+      _enqueueMirrorBackup();
       return;
     }
 
+    final existing = await _isar!.flashcards.get(cardId);
+    if (existing != null) {
+      await existing.deck.load();
+      if (existing.deck.value != null) {
+        _cardFailStats.remove(_cardStatsKey(existing.deck.value!.name, existing.front));
+      }
+    }
     await _isar!.writeTxn(() async {
       await _isar!.flashcards.delete(cardId);
     });
-    _writeMirrorBackup();
+    await _saveCardStatsSidecar();
+    _enqueueMirrorBackup();
   }
 
   /// Récupère toutes les cartes de la base (pour distracteurs QCM fallback)
   Future<List<Flashcard>> getAllCards() async {
     if (!hasIsar) {
-      return _webDecks.expand((d) => d.webCards).toList();
+      final list = <Flashcard>[];
+      for (final d in _webDecks) {
+        for (final c in d.webCards) {
+          _hydrateCardStats(c, deckName: d.name);
+          list.add(c);
+        }
+      }
+      return list;
     }
 
-    return await _isar!.flashcards.where().findAll();
+    final all = await _isar!.flashcards.where().findAll();
+    for (final c in all) {
+      await c.deck.load();
+      _hydrateCardStats(c, deckName: c.deck.value?.name);
+    }
+    return all;
   }
 
   /// Récupère toutes les cartes dues pour une liste d'identifiants de paquets
@@ -462,7 +878,12 @@ class StorageService {
       for (var deckId in deckIds) {
         final deck = _webDecks.where((d) => d.id == deckId).firstOrNull;
         if (deck == null) continue;
-        allDue.addAll(deck.webCards.where((c) => c.dueDate.isBefore(reference) || c.dueDate.isAtSameMomentAs(reference)));
+        for (final c in deck.webCards) {
+          _hydrateCardStats(c, deckName: deck.name);
+          if (c.dueDate.isBefore(reference) || c.dueDate.isAtSameMomentAs(reference)) {
+            allDue.add(c);
+          }
+        }
       }
       return allDue;
     }
@@ -474,20 +895,63 @@ class StorageService {
       if (deck == null) continue;
       await deck.cards.load();
 
-      final dueCards = deck.cards.where((c) => c.dueDate.isBefore(reference) || c.dueDate.isAtSameMomentAs(reference));
-      allDue.addAll(dueCards);
+      for (final c in deck.cards) {
+        _hydrateCardStats(c, deckName: deck.name);
+        if (c.dueDate.isBefore(reference) || c.dueDate.isAtSameMomentAs(reference)) {
+          allDue.add(c);
+        }
+      }
     }
 
     return allDue;
   }
 
-  /// Exporte l'intégralité de la base de données (paquets, cartes avec toutes les métriques FSRS, réglages et streak)
+  /// Récupère jusqu'à `limit` cartes les plus ratées des 7 derniers jours
+  /// UNIQUEMENT parmi les paquets `deckIds` sélectionnés (pour le Boss Duel final).
+  Future<List<Flashcard>> getTopFailedCardsLastWeek({
+    required List<Id> deckIds,
+    int limit = 3,
+    DateTime? now,
+  }) async {
+    if (deckIds.isEmpty || limit <= 0) return [];
+    final ref = now ?? DateTime.now();
+    final List<Flashcard> candidates = [];
+
+    for (final deckId in deckIds) {
+      final cards = await getCardsForDeck(deckId);
+      for (final card in cards) {
+        if (card.recentFailCount(now: ref, windowDays: 7) > 0) {
+          candidates.add(card);
+        }
+      }
+    }
+
+    candidates.sort((a, b) {
+      final cmpCount = b.recentFailCount(now: ref, windowDays: 7)
+          .compareTo(a.recentFailCount(now: ref, windowDays: 7));
+      if (cmpCount != 0) return cmpCount;
+
+      final aLast = a.lastFailTimestamp ?? 0;
+      final bLast = b.lastFailTimestamp ?? 0;
+      final cmpLast = bLast.compareTo(aLast);
+      if (cmpLast != 0) return cmpLast;
+
+      return a.ease.compareTo(b.ease);
+    });
+
+    return candidates.take(limit).toList();
+  }
+
+  /// Exporte l'intégralité de la base de données (Backup Universel JSON v3)
   Future<String> exportFullBackupJson({
     Map<String, dynamic>? extraSettings,
     Map<String, dynamic>? streakData,
+    Map<String, dynamic>? dailyStatsData,
   }) async {
     Map<String, dynamic>? finalStreak = streakData;
     Map<String, dynamic>? finalSettings = extraSettings;
+    Map<String, dynamic>? finalStats = dailyStatsData;
+
     if (_storageDirectoryPath != null) {
       if (finalStreak == null) {
         try {
@@ -502,6 +966,14 @@ class StorageService {
           final setFile = File('$_storageDirectoryPath/app_settings.json');
           if (await setFile.exists()) {
             finalSettings = jsonDecode(await setFile.readAsString()) as Map<String, dynamic>?;
+          }
+        } catch (_) {}
+      }
+      if (finalStats == null) {
+        try {
+          final stFile = File('$_storageDirectoryPath/daily_stats.json');
+          if (await stFile.exists()) {
+            finalStats = jsonDecode(await stFile.readAsString()) as Map<String, dynamic>?;
           }
         } catch (_) {}
       }
@@ -525,27 +997,30 @@ class StorageService {
           'ease': c.ease,
           'dueDate': c.dueDate.toIso8601String(),
           'lastReviewed': c.lastReviewed?.toIso8601String(),
+          if (c.failTimestamps.isNotEmpty) 'failTimestamps': c.failTimestamps,
         }).toList(),
       });
     }
 
     final Map<String, dynamic> root = {
       'app': 'Kawaii Flashcards',
-      'version': 2,
+      'version': 3,
       'exportedAt': DateTime.now().toIso8601String(),
       'settings': ?finalSettings,
       'streak': ?finalStreak,
+      'dailyStats': ?finalStats,
       'decks': decksData,
     };
 
     return const JsonEncoder.withIndent('  ').convert(root);
   }
 
-  /// Importe une sauvegarde JSON avec Fusion Intelligente Systématique
-  /// Retourne un résumé : {'decksAdded': count, 'cardsAdded': count, 'cardsUpdated': count}
+  /// Importe une sauvegarde JSON (v1, v2 ou v3) avec Fusion Intelligente Systématique
   Future<Map<String, int>> importFullBackupJson(
     String jsonStr, {
     void Function(Map<String, dynamic> streakData)? onStreakImport,
+    void Function(Map<String, dynamic> settingsData)? onSettingsImport,
+    void Function(Map<String, dynamic> statsData)? onStatsImport,
   }) async {
     int decksAdded = 0;
     int cardsAdded = 0;
@@ -561,19 +1036,32 @@ class StorageService {
       onStreakImport?.call(sMap);
       if (_storageDirectoryPath != null) {
         try {
+          final tmp = File('$_storageDirectoryPath/streak_data.json.tmp');
           final sFile = File('$_storageDirectoryPath/streak_data.json');
-          await sFile.writeAsString(jsonEncode(sMap), flush: true);
+          await tmp.writeAsString(jsonEncode(sMap), flush: true);
+          await tmp.rename(sFile.path);
         } catch (_) {}
       }
     }
 
     if (parsed['settings'] is Map) {
       final setMap = Map<String, dynamic>.from(parsed['settings'] as Map);
+      onSettingsImport?.call(setMap);
       if (_storageDirectoryPath != null) {
         try {
+          final tmp = File('$_storageDirectoryPath/app_settings.json.tmp');
           final setFile = File('$_storageDirectoryPath/app_settings.json');
-          await setFile.writeAsString(jsonEncode(setMap), flush: true);
+          await tmp.writeAsString(jsonEncode(setMap), flush: true);
+          await tmp.rename(setFile.path);
         } catch (_) {}
+      }
+    }
+
+    if (parsed['dailyStats'] is Map) {
+      final stMap = Map<String, dynamic>.from(parsed['dailyStats'] as Map);
+      onStatsImport?.call(stMap);
+      if (_storageDirectoryPath != null) {
+        await _mergeAndSaveDailyStatsOnDisk(_storageDirectoryPath!, stMap);
       }
     }
 
@@ -581,6 +1069,12 @@ class StorageService {
     if (rawDecks is! List) {
       return {'decksAdded': 0, 'cardsAdded': 0, 'cardsUpdated': 0};
     }
+
+    // Charger une seule fois les paquets existants (O(D))
+    final existingDecks = await getAllDecks();
+    final Map<String, Deck> deckByLowerName = {
+      for (final d in existingDecks) d.name.toLowerCase(): d,
+    };
 
     for (final rawDeck in rawDecks) {
       if (rawDeck is! Map) continue;
@@ -594,24 +1088,25 @@ class StorageService {
       final createdAtStr = deckMap['createdAt'] as String?;
       final createdAt = createdAtStr != null ? DateTime.tryParse(createdAtStr) : null;
 
-      // Chercher ou créer le paquet
-      final existingDecks = await getAllDecks();
-      Deck? targetDeck = existingDecks.where((d) => d.name.toLowerCase() == deckName.toLowerCase()).firstOrNull;
-
+      Deck? targetDeck = deckByLowerName[deckName.toLowerCase()];
       if (targetDeck == null) {
         targetDeck = await createDeck(deckName, mode: mode);
         targetDeck.isActive = isActive;
         if (createdAt != null) targetDeck.createdAt = createdAt;
         await updateDeck(targetDeck);
+        deckByLowerName[deckName.toLowerCase()] = targetDeck;
         decksAdded++;
       }
 
-      // Parcourir les cartes du paquet
       final rawCards = deckMap['cards'];
       if (rawCards is List && rawCards.isNotEmpty) {
         final existingCards = await getCardsForDeck(targetDeck.id);
+        final Map<String, Flashcard> existingByFront = {
+          for (final c in existingCards) c.front.trim(): c,
+        };
         final List<Flashcard> cardsToAdd = [];
         final List<Flashcard> cardsToSave = [];
+        bool statsChanged = false;
 
         for (final rawCard in rawCards) {
           if (rawCard is! Map) continue;
@@ -620,15 +1115,20 @@ class StorageService {
           final back = (cardMap['back'] as String?)?.trim();
           if (front == null || front.isEmpty || back == null || back.isEmpty) continue;
 
-          final reps = cardMap['reps'] as int? ?? 0;
+          final reps = (cardMap['reps'] as num?)?.toInt() ?? 0;
           final interval = (cardMap['interval'] as num?)?.toDouble() ?? 0.0;
           final ease = (cardMap['ease'] as num?)?.toDouble() ?? 2.5;
           final dueDateStr = cardMap['dueDate'] as String?;
           final dueDate = dueDateStr != null ? (DateTime.tryParse(dueDateStr) ?? DateTime.now()) : DateTime.now();
           final lastReviewedStr = cardMap['lastReviewed'] as String?;
           final lastReviewed = lastReviewedStr != null ? DateTime.tryParse(lastReviewedStr) : null;
+          final importedFails = (cardMap['failTimestamps'] as List?)
+                  ?.whereType<num>()
+                  .map((e) => e.toInt())
+                  .toList() ??
+              const <int>[];
 
-          final existingCard = existingCards.where((c) => c.front.trim() == front).firstOrNull;
+          final existingCard = existingByFront[front];
           if (existingCard == null) {
             final newCard = Flashcard()
               ..front = front
@@ -637,16 +1137,38 @@ class StorageService {
               ..interval = interval
               ..ease = ease
               ..dueDate = dueDate
-              ..lastReviewed = lastReviewed;
+              ..lastReviewed = lastReviewed
+              ..failTimestamps = (List<int>.from(importedFails)..sort());
             cardsToAdd.add(newCard);
+            existingByFront[front] = newCard;
+            if (importedFails.isNotEmpty) statsChanged = true;
             cardsAdded++;
           } else {
-            // Mise à jour si la carte importée a plus de révisions ou une date de révision plus récente
             bool shouldUpdate = false;
             if (reps > existingCard.reps) {
               shouldUpdate = true;
-            } else if (lastReviewed != null && (existingCard.lastReviewed == null || lastReviewed.isAfter(existingCard.lastReviewed!))) {
+            } else if (lastReviewed != null &&
+                (existingCard.lastReviewed == null ||
+                    lastReviewed.isAfter(existingCard.lastReviewed!))) {
               shouldUpdate = true;
+            }
+
+            // Fusionner failTimestamps par union d'ensembles même si reps n'a pas changé
+            if (importedFails.isNotEmpty) {
+              final cutoff = DateTime.now()
+                  .toUtc()
+                  .subtract(const Duration(days: 30))
+                  .millisecondsSinceEpoch;
+              final union = <int>{
+                ...existingCard.failTimestamps,
+                ...importedFails,
+              }.where((ts) => ts >= cutoff).toList()
+                ..sort();
+              if (union.length != existingCard.failTimestamps.length) {
+                existingCard.failTimestamps = union;
+                _syncCardStatsToMemory(existingCard, deckName: targetDeck.name);
+                statsChanged = true;
+              }
             }
 
             if (shouldUpdate) {
@@ -667,15 +1189,80 @@ class StorageService {
         }
         if (cardsToSave.isNotEmpty) {
           await saveCards(cardsToSave);
+        } else if (statsChanged) {
+          await _saveCardStatsSidecar();
         }
       }
     }
 
-    _writeMirrorBackup();
+    _enqueueMirrorBackup();
     return {
       'decksAdded': decksAdded,
       'cardsAdded': cardsAdded,
       'cardsUpdated': cardsUpdated,
     };
+  }
+
+  Future<void> _mergeAndSaveDailyStatsOnDisk(
+    String path,
+    Map<String, dynamic> incomingData,
+  ) async {
+    try {
+      final target = File('$path/daily_stats.json');
+      final Map<String, DailyStatsEntry> merged = {};
+      int bestTA = (incomingData['allTimeBestTimeAttackScore'] as num?)?.toInt() ?? 0;
+
+      if (await target.exists()) {
+        try {
+          final existingJson = jsonDecode(await target.readAsString());
+          if (existingJson is Map<String, dynamic>) {
+            final existingBest =
+                (existingJson['allTimeBestTimeAttackScore'] as num?)?.toInt() ?? 0;
+            if (existingBest > bestTA) bestTA = existingBest;
+            final rawExisting = existingJson.containsKey('entries')
+                ? existingJson['entries']
+                : existingJson;
+            if (rawExisting is Map) {
+              for (final kv in rawExisting.entries) {
+                if (kv.value is Map) {
+                  final k = kv.key.toString();
+                  merged[k] = DailyStatsEntry.fromJson(
+                    Map<String, dynamic>.from(kv.value as Map),
+                    fallbackKey: k,
+                  );
+                }
+              }
+            }
+          }
+        } catch (_) {}
+      }
+
+      final rawIncoming = incomingData.containsKey('entries')
+          ? incomingData['entries']
+          : incomingData;
+      if (rawIncoming is Map) {
+        for (final kv in rawIncoming.entries) {
+          if (kv.value is Map) {
+            final k = kv.key.toString();
+            final entry = DailyStatsEntry.fromJson(
+              Map<String, dynamic>.from(kv.value as Map),
+              fallbackKey: k,
+            );
+            merged[k] = merged.containsKey(k) ? merged[k]!.mergeWith(entry) : entry;
+            if (entry.bestTimeAttackScore > bestTA) {
+              bestTA = entry.bestTimeAttackScore;
+            }
+          }
+        }
+      }
+
+      final out = {
+        'allTimeBestTimeAttackScore': bestTA,
+        'entries': {for (final e in merged.entries) e.key: e.value.toJson()},
+      };
+      final tmp = File('$path/daily_stats.json.tmp');
+      await tmp.writeAsString(jsonEncode(out), flush: true);
+      await tmp.rename(target.path);
+    } catch (_) {}
   }
 }

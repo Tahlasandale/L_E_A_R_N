@@ -3,9 +3,14 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
-/// Provider gérant la série (Streak) de révisions quotidiennes
+/// Provider gérant la série (Streak) de révisions quotidiennes.
 /// Règle métier : la série se rompt uniquement si l'on saute 2 jours de suite (tolérance d'un jour sauté).
+/// Tous les calculs calendaires utilisent `DateTime.utc(y, m, d)` pour éviter tout bug DST (23h/25h).
 class StreakProvider with ChangeNotifier {
+  final String? customDirectoryPath;
+
+  StreakProvider({this.customDirectoryPath});
+
   int _currentStreak = 0;
   int _bestStreak = 0;
   DateTime? _lastReviewDate;
@@ -18,28 +23,40 @@ class StreakProvider with ChangeNotifier {
   bool get reviewedToday => _reviewedToday;
   bool get isAtRisk => _isAtRisk;
 
+  Future<String?> _resolveDirPath() async {
+    if (customDirectoryPath != null) return customDirectoryPath;
+    if (kIsWeb) return null;
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      return dir.path;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static DateTime _utcDay(DateTime dt) => DateTime.utc(dt.year, dt.month, dt.day);
+
   /// Nombre de jours écoulés depuis la dernière révision (null si aucune révision)
   int? daysSinceLastReview([DateTime? nowOverride]) {
     if (_lastReviewDate == null) return null;
     final now = nowOverride ?? DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final last = DateTime(_lastReviewDate!.year, _lastReviewDate!.month, _lastReviewDate!.day);
-    return today.difference(last).inDays;
+    return _utcDay(now).difference(_utcDay(_lastReviewDate!)).inDays;
   }
 
   /// Initialise la streak depuis le stockage persistant
   Future<void> init({DateTime? nowOverride}) async {
-    if (kIsWeb) return;
-    try {
-      final dir = await getApplicationDocumentsDirectory();
-      final file = File('${dir.path}/streak_data.json');
-      if (await file.exists()) {
-        final content = await file.readAsString();
-        final data = jsonDecode(content) as Map<String, dynamic>;
-        importJson(data, notify: false);
+    final path = await _resolveDirPath();
+    if (path != null) {
+      try {
+        final file = File('$path/streak_data.json');
+        if (await file.exists()) {
+          final content = await file.readAsString();
+          final data = jsonDecode(content) as Map<String, dynamic>;
+          importJson(data, notify: false, nowOverride: nowOverride);
+        }
+      } catch (e) {
+        debugPrint('StreakProvider init error: $e');
       }
-    } catch (e) {
-      debugPrint('StreakProvider init error: $e');
     }
     checkStreakStatus(nowOverride: nowOverride);
   }
@@ -47,7 +64,7 @@ class StreakProvider with ChangeNotifier {
   /// Recalcule l'état de la streak par rapport à la date actuelle
   void checkStreakStatus({DateTime? nowOverride}) {
     final now = nowOverride ?? DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
+    final today = _utcDay(now);
 
     if (_lastReviewDate == null) {
       _currentStreak = 0;
@@ -57,11 +74,12 @@ class StreakProvider with ChangeNotifier {
       return;
     }
 
-    final last = DateTime(_lastReviewDate!.year, _lastReviewDate!.month, _lastReviewDate!.day);
+    final last = _utcDay(_lastReviewDate!);
     final diff = today.difference(last).inDays;
+    bool streakWasReset = false;
 
-    if (diff == 0) {
-      // Déjà révisé aujourd'hui !
+    if (diff <= 0) {
+      // Déjà révisé aujourd'hui (ou horloge reculée : ne jamais effacer la série !)
       _reviewedToday = true;
       _isAtRisk = false;
     } else if (diff == 1) {
@@ -74,27 +92,31 @@ class StreakProvider with ChangeNotifier {
       _isAtRisk = true;
     } else {
       // diff >= 3 : 2 jours consécutifs complets ou plus ont été sautés -> Série rompue
+      streakWasReset = _currentStreak != 0;
       _currentStreak = 0;
       _reviewedToday = false;
       _isAtRisk = false;
     }
 
     notifyListeners();
+    if (streakWasReset) {
+      _saveData();
+    }
   }
 
   /// Enregistre une révision effectuée aujourd'hui
   Future<void> recordReview({DateTime? nowOverride}) async {
     final now = nowOverride ?? DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
+    final today = _utcDay(now);
 
     if (_lastReviewDate == null) {
       _currentStreak = 1;
     } else {
-      final last = DateTime(_lastReviewDate!.year, _lastReviewDate!.month, _lastReviewDate!.day);
+      final last = _utcDay(_lastReviewDate!);
       final diff = today.difference(last).inDays;
 
-      if (diff == 0) {
-        // Déjà révisé aujourd'hui, ne pas ré-incrémenter
+      if (diff <= 0) {
+        // Déjà révisé aujourd'hui (ou horloge reculée), ne pas ré-incrémenter
         _reviewedToday = true;
         _isAtRisk = false;
         notifyListeners();
@@ -108,7 +130,7 @@ class StreakProvider with ChangeNotifier {
       }
     }
 
-    _lastReviewDate = today;
+    _lastReviewDate = DateTime(now.year, now.month, now.day);
     _reviewedToday = true;
     _isAtRisk = false;
 
@@ -120,13 +142,15 @@ class StreakProvider with ChangeNotifier {
     await _saveData();
   }
 
-  /// Sauvegarde locale
+  /// Sauvegarde locale atomique
   Future<void> _saveData() async {
-    if (kIsWeb) return;
+    final path = await _resolveDirPath();
+    if (path == null) return;
     try {
-      final dir = await getApplicationDocumentsDirectory();
-      final file = File('${dir.path}/streak_data.json');
-      await file.writeAsString(jsonEncode(toJson()));
+      final tmpFile = File('$path/streak_data.json.tmp');
+      final file = File('$path/streak_data.json');
+      await tmpFile.writeAsString(jsonEncode(toJson()), flush: true);
+      await tmpFile.rename(file.path);
     } catch (e) {
       debugPrint('StreakProvider save error: $e');
     }
@@ -142,7 +166,11 @@ class StreakProvider with ChangeNotifier {
   }
 
   /// Importe les données d'une sauvegarde
-  void importJson(Map<String, dynamic> data, {bool notify = true}) {
+  void importJson(
+    Map<String, dynamic> data, {
+    bool notify = true,
+    DateTime? nowOverride,
+  }) {
     if (data.containsKey('currentStreak')) {
       _currentStreak = (data['currentStreak'] as num?)?.toInt() ?? 0;
     }
@@ -155,15 +183,20 @@ class StreakProvider with ChangeNotifier {
       } catch (_) {}
     }
     if (notify) {
-      checkStreakStatus();
+      checkStreakStatus(nowOverride: nowOverride);
     }
   }
 
   /// Pour tests unitaires ou remise à zéro manuelle
-  void resetForTest({int currentStreak = 0, int bestStreak = 0, DateTime? lastReviewDate}) {
+  void resetForTest({
+    int currentStreak = 0,
+    int bestStreak = 0,
+    DateTime? lastReviewDate,
+    DateTime? nowOverride,
+  }) {
     _currentStreak = currentStreak;
     _bestStreak = bestStreak;
     _lastReviewDate = lastReviewDate;
-    checkStreakStatus();
+    checkStreakStatus(nowOverride: nowOverride);
   }
 }

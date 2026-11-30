@@ -1,7 +1,9 @@
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:isar/isar.dart';
 import '../models/deck.dart';
 import '../models/flashcard.dart';
+import '../models/review_item.dart';
 import '../services/csv_service.dart';
 import '../services/fsrs_service.dart';
 import '../services/storage_service.dart';
@@ -98,8 +100,10 @@ class DeckProvider with ChangeNotifier {
   Future<Deck> createDeck(String name, {FsrsMode mode = FsrsMode.intensiveMinutes}) async {
     final deck = await _storage.createDeck(name, mode: mode);
     await loadDecks();
-    _selectedDeckIds.add(deck.id);
-    notifyListeners();
+    if (deck.isActive) {
+      _selectedDeckIds.add(deck.id);
+      notifyListeners();
+    }
     return deck;
   }
 
@@ -122,8 +126,15 @@ class DeckProvider with ChangeNotifier {
   Future<Map<String, int>> importFullBackup(
     String jsonStr, {
     void Function(Map<String, dynamic> streakData)? onStreakImport,
+    void Function(Map<String, dynamic> settingsData)? onSettingsImport,
+    void Function(Map<String, dynamic> statsData)? onStatsImport,
   }) async {
-    final stats = await _storage.importFullBackupJson(jsonStr, onStreakImport: onStreakImport);
+    final stats = await _storage.importFullBackupJson(
+      jsonStr,
+      onStreakImport: onStreakImport,
+      onSettingsImport: onSettingsImport,
+      onStatsImport: onStatsImport,
+    );
     await loadDecks();
     return stats;
   }
@@ -202,14 +213,14 @@ class DeckProvider with ChangeNotifier {
     return cards.length;
   }
 
-  /// Exporte un paquet en CSV avec séparateurs configurables
+  /// Exporte un paquet en CSV avec séparateurs configurables (compatible Web & Native, 1 ligne/carte)
   Future<String> exportDeckCsv(
     Deck deck, {
     String delimiter = ',',
     String lineEnding = '\n',
   }) async {
-    await deck.cards.load();
-    final items = deck.cards.map((c) => CsvCardItem(front: c.front, back: c.back)).toList();
+    final cards = await _storage.getCardsForDeck(deck.id);
+    final items = cards.map((c) => CsvCardItem(front: c.front, back: c.back)).toList();
     return CsvService.exportCsv(items, delimiter: delimiter, lineEnding: lineEnding);
   }
 
@@ -255,18 +266,107 @@ class DeckProvider with ChangeNotifier {
   }
 
   /// Récupère toutes les cartes dues des paquets actuellement sélectionnés
-  List<Flashcard> getDueCardsForSelected() {
-    final now = DateTime.now();
+  List<Flashcard> getDueCardsForSelected({DateTime? now}) {
+    final reference = now ?? DateTime.now();
     final List<Flashcard> dueCards = [];
     for (var d in _decks) {
       if (_selectedDeckIds.contains(d.id)) {
-        dueCards.addAll(d.allCards.where((c) => c.dueDate.isBefore(now) || c.dueDate.isAtSameMomentAs(now)));
+        dueCards.addAll(
+          d.allCards.where((c) => c.dueDate.isBefore(reference) || c.dueDate.isAtSameMomentAs(reference)),
+        );
       }
     }
     return dueCards;
   }
 
-  /// Récupère toutes les cartes des paquets sélectionnés (pour session d'entraînement hors FSRS ou révision)
+  /// Récupère les cartes dues des paquets sélectionnés en appliquant les limites quotidiennes :
+  /// - `dailyNewCardsLimit` : plafond de nouvelles cartes jamais vues (`reps == 0`), 0 = illimité
+  /// - `dailyReviewCardsLimit` : plafond total de révisions quotidiennes, 0 = illimité
+  /// Les cartes déjà vues dues (`reps > 0`) sont prioritaires sur les nouvelles cartes.
+  List<Flashcard> getDailyDueCardsForSelected({
+    required int dailyNewCardsLimit,
+    required int dailyReviewCardsLimit,
+    required int todayNewCardsCount,
+    required int todayReviewedCount,
+    DateTime? now,
+  }) {
+    final allDue = getDueCardsForSelected(now: now);
+    if (allDue.isEmpty) return [];
+
+    final reviewsDue = allDue.where((c) => c.reps > 0).toList()
+      ..sort((a, b) => a.dueDate.compareTo(b.dueDate));
+    final newDue = allDue.where((c) => c.reps == 0).toList()
+      ..sort((a, b) => a.dueDate.compareTo(b.dueDate));
+
+    final int remainingTotal = dailyReviewCardsLimit <= 0
+        ? allDue.length
+        : max(0, dailyReviewCardsLimit - todayReviewedCount);
+
+    if (remainingTotal == 0) return [];
+
+    final selectedReviews = reviewsDue.take(remainingTotal).toList();
+    final int slotsAfterReviews = max(0, remainingTotal - selectedReviews.length);
+
+    final int remainingNewQuota = dailyNewCardsLimit <= 0
+        ? newDue.length
+        : max(0, dailyNewCardsLimit - todayNewCardsCount);
+
+    final int newTakeCount = min(slotsAfterReviews, remainingNewQuota);
+    final selectedNew = newDue.take(newTakeCount).toList();
+
+    return [...selectedReviews, ...selectedNew];
+  }
+
+  /// Retourne le mode FSRS réel du paquet d'une carte donnée (évite la corruption en sélection mixte).
+  FsrsMode getModeForCard(Flashcard card) {
+    final linkedDeck = card.deck.value;
+    if (linkedDeck != null) {
+      final matched = _decks.where((d) => d.id == linkedDeck.id).firstOrNull;
+      return matched?.mode ?? linkedDeck.mode;
+    }
+    for (final d in _decks) {
+      if (d.allCards.any((c) => c.id == card.id)) {
+        return d.mode;
+      }
+    }
+    return FsrsMode.intensiveMinutes;
+  }
+
+  /// Construit des `ReviewItem` en appliquant le mode de direction et le `FsrsMode` propre à chaque paquet.
+  List<ReviewItem> buildReviewItems(
+    List<Flashcard> cards, {
+    CardDirectionMode directionMode = CardDirectionMode.normal,
+    Random? random,
+  }) {
+    final rng = random ?? Random();
+    final List<ReviewItem> items = [];
+    for (int i = 0; i < cards.length; i++) {
+      final card = cards[i];
+      final bool isRev;
+      switch (directionMode) {
+        case CardDirectionMode.normal:
+          isRev = false;
+          break;
+        case CardDirectionMode.reversed:
+          isRev = true;
+          break;
+        case CardDirectionMode.random:
+          isRev = rng.nextBool();
+          break;
+      }
+      items.add(
+        ReviewItem(
+          card: card,
+          isReversed: isRev,
+          deckMode: getModeForCard(card),
+          instanceKey: '${card.id}_${isRev ? "rev" : "fwd"}_$i',
+        ),
+      );
+    }
+    return items;
+  }
+
+  /// Récupère toutes les cartes des paquets sélectionnés (pour session d'entraînement hors FSRS ou Time Attack)
   List<Flashcard> getAllCardsForSelected() {
     final List<Flashcard> list = [];
     for (var d in _decks) {
@@ -294,7 +394,6 @@ class DeckProvider with ChangeNotifier {
   }
 
   /// Détermine si la sélection courante est en mode Colles (minutes)
-  /// Si au moins un paquet sélectionné est en mode Colles, on applique le mode minutes
   bool get isSelectedModeIntensive {
     for (var d in _decks) {
       if (_selectedDeckIds.contains(d.id) && d.mode == FsrsMode.intensiveMinutes) {

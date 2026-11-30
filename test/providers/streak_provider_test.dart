@@ -114,22 +114,52 @@ void main() {
     });
 
     test('Export / Import JSON sérialise fidèlement la streak', () {
+      final now = DateTime(2026, 11, 30, 12, 0);
       final streak = StreakProvider();
       streak.resetForTest(
         currentStreak: 5,
         bestStreak: 12,
-        lastReviewDate: DateTime(2026, 11, 15),
+        lastReviewDate: DateTime(2026, 11, 30),
+        nowOverride: now,
       );
 
       final json = streak.toJson();
       expect(json['currentStreak'], 5);
       expect(json['bestStreak'], 12);
-      expect(json['lastReviewDate'], contains('2026-11-15'));
+      expect(json['lastReviewDate'], contains('2026-11-30'));
 
       final restored = StreakProvider();
-      restored.importJson(json);
+      restored.importJson(json, nowOverride: now);
       expect(restored.currentStreak, 5);
       expect(restored.bestStreak, 12);
+    });
+
+    test('Transitions DST (23h et 25h) et recul d\'horloge ne cassent pas la streak', () async {
+      // Transition printemps (dernier dimanche de mars en Europe)
+      final beforeSpringDst = DateTime(2026, 3, 29, 22, 0);
+      final afterSpringDst = DateTime(2026, 3, 30, 8, 0);
+
+      await streakProvider.recordReview(nowOverride: beforeSpringDst);
+      expect(streakProvider.currentStreak, 1);
+
+      streakProvider.checkStreakStatus(nowOverride: afterSpringDst);
+      expect(streakProvider.reviewedToday, isFalse);
+      expect(streakProvider.currentStreak, 1);
+
+      await streakProvider.recordReview(nowOverride: afterSpringDst);
+      expect(streakProvider.currentStreak, 2);
+
+      // Transition automne (25h)
+      final beforeAutumnDst = DateTime(2026, 10, 25, 22, 0);
+      final afterAutumnDst = DateTime(2026, 10, 26, 8, 0);
+      final autumnStreak = StreakProvider();
+      await autumnStreak.recordReview(nowOverride: beforeAutumnDst);
+      await autumnStreak.recordReview(nowOverride: afterAutumnDst);
+      expect(autumnStreak.currentStreak, 2);
+
+      // Recul d'horloge (diff < 0) ne doit jamais effacer la série
+      autumnStreak.checkStreakStatus(nowOverride: DateTime(2026, 10, 24, 12, 0));
+      expect(autumnStreak.currentStreak, 2);
     });
   });
 }

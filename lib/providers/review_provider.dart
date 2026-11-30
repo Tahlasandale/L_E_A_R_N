@@ -1,29 +1,53 @@
 import 'dart:math';
 import 'package:flutter/foundation.dart';
+import '../models/deck.dart';
 import '../models/flashcard.dart';
+import '../models/review_item.dart';
 import '../services/fsrs_service.dart';
 import '../services/storage_service.dart';
 import 'deck_provider.dart';
+import 'stats_provider.dart';
 import 'streak_provider.dart';
 
 class ReviewProvider with ChangeNotifier {
   final Random? random;
   ReviewProvider({this.random});
 
-  List<Flashcard> _reviewQueue = [];
+  List<ReviewItem> _reviewQueue = [];
   int _currentIndex = 0;
   bool _isFlipped = false;
+  bool _hasRevealedCurrentCard = false;
   bool _isRandomOrder = false;
+  CardDirectionMode _directionMode = CardDirectionMode.normal;
+  int _cardTransitionEpoch = 0;
+  int _requeueSeq = 0;
 
-  List<Flashcard> get reviewQueue => _reviewQueue;
+  // État Boss Duel de fin de session
+  bool _isBossMode = false;
+  int _bossInitialCount = 0;
+  int _bossDefeatedCount = 0;
+
+  List<Flashcard> get reviewQueue => _reviewQueue.map((e) => e.card).toList();
+  List<ReviewItem> get reviewItems => List.unmodifiable(_reviewQueue);
   int get currentIndex => _currentIndex;
   bool get isFlipped => _isFlipped;
+  bool get hasRevealedCurrentCard => _hasRevealedCurrentCard;
   bool get isRandomOrder => _isRandomOrder;
+  CardDirectionMode get directionMode => _directionMode;
+  int get cardTransitionEpoch => _cardTransitionEpoch;
 
-  Flashcard? get currentCard =>
+  bool get isBossMode => _isBossMode;
+  int get bossInitialCount => _bossInitialCount;
+  int get bossDefeatedCount => _bossDefeatedCount;
+  int get bossHpRemaining => (_bossInitialCount - _bossDefeatedCount).clamp(0, _bossInitialCount);
+  bool get isBossDefeated => _isBossMode && _bossInitialCount > 0 && _bossDefeatedCount >= _bossInitialCount;
+
+  ReviewItem? get currentItem =>
       (_currentIndex >= 0 && _currentIndex < _reviewQueue.length)
           ? _reviewQueue[_currentIndex]
           : null;
+
+  Flashcard? get currentCard => currentItem?.card;
 
   bool get isSessionFinished => _currentIndex >= _reviewQueue.length;
   int get totalInSession => _reviewQueue.length;
@@ -32,11 +56,13 @@ class ReviewProvider with ChangeNotifier {
   bool get canGoPrevious => _currentIndex > 0;
   bool get canGoNext => _currentIndex < _reviewQueue.length - 1;
 
+  Random get _rng => random ?? Random();
+
   /// Recule à la carte précédente dans la session
   void previousCard() {
     if (!canGoPrevious) return;
     _currentIndex--;
-    _isFlipped = false;
+    _resetFlipForNewCard();
     notifyListeners();
   }
 
@@ -44,11 +70,17 @@ class ReviewProvider with ChangeNotifier {
   void nextCard() {
     if (!canGoNext) return;
     _currentIndex++;
-    _isFlipped = false;
+    _resetFlipForNewCard();
     notifyListeners();
   }
 
-  /// Supprime définitivement la carte courante de la base et de la file de révision
+  void _resetFlipForNewCard() {
+    _isFlipped = false;
+    _hasRevealedCurrentCard = false;
+    _cardTransitionEpoch++;
+  }
+
+  /// Supprime définitivement la carte courante de la base et toutes ses occurrences de la file
   Future<void> deleteCurrentCard({
     required StorageService storage,
     DeckProvider? deckProvider,
@@ -63,12 +95,18 @@ class ReviewProvider with ChangeNotifier {
       await storage.deleteCard(cardId);
     }
 
-    _reviewQueue.removeAt(_currentIndex);
-    _isFlipped = false;
-
+    int removedBefore = 0;
+    for (int i = 0; i < _currentIndex && i < _reviewQueue.length; i++) {
+      if (_reviewQueue[i].card.id == cardId) {
+        removedBefore++;
+      }
+    }
+    _reviewQueue.removeWhere((item) => item.card.id == cardId);
+    _currentIndex = (_currentIndex - removedBefore).clamp(0, _reviewQueue.length);
     if (_currentIndex >= _reviewQueue.length && _reviewQueue.isNotEmpty) {
       _currentIndex = _reviewQueue.length - 1;
     }
+    _resetFlipForNewCard();
 
     notifyListeners();
   }
@@ -95,39 +133,115 @@ class ReviewProvider with ChangeNotifier {
     notifyListeners();
   }
 
+  /// Reporte la carte courante à demain 00:00 (heure locale) sans modifier FSRS ni stats
+  Future<void> skipCurrentCardToTomorrow({
+    required StorageService storage,
+    DateTime? now,
+  }) async {
+    final card = currentCard;
+    if (card == null) return;
+
+    final ref = now ?? DateTime.now();
+    card.dueDate = DateTime(ref.year, ref.month, ref.day + 1);
+    await storage.saveCard(card);
+
+    final cardId = card.id;
+    // Retirer la carte courante et toute copie restante à partir de _currentIndex
+    int idx = _currentIndex;
+    while (idx < _reviewQueue.length) {
+      if (_reviewQueue[idx].card.id == cardId) {
+        _reviewQueue.removeAt(idx);
+      } else {
+        idx++;
+      }
+    }
+    _resetFlipForNewCard();
+    notifyListeners();
+  }
+
   /// Initialise la file d'attente pour la session
   void initSession({
-    required List<Flashcard> cards,
+    List<Flashcard>? cards,
+    List<ReviewItem>? items,
     bool isRandomOrder = false,
+    CardDirectionMode directionMode = CardDirectionMode.normal,
+    FsrsMode defaultMode = FsrsMode.intensiveMinutes,
   }) {
+    _isBossMode = false;
+    _bossInitialCount = 0;
+    _bossDefeatedCount = 0;
     _isRandomOrder = isRandomOrder;
+    _directionMode = directionMode;
     _currentIndex = 0;
-    _isFlipped = false;
+    _requeueSeq = 0;
+    _resetFlipForNewCard();
 
-    final copy = List<Flashcard>.from(cards);
-    if (isRandomOrder) {
-      copy.shuffle();
-      _reviewQueue = copy;
+    final List<ReviewItem> queue;
+    if (items != null) {
+      queue = List<ReviewItem>.from(items);
     } else {
-      // Tri par urgence FSRS : dueDate la plus ancienne en premier
-      copy.sort((a, b) => a.dueDate.compareTo(b.dueDate));
-      _reviewQueue = copy;
+      final source = cards ?? const <Flashcard>[];
+      queue = <ReviewItem>[];
+      for (int i = 0; i < source.length; i++) {
+        final c = source[i];
+        final isRev = switch (directionMode) {
+          CardDirectionMode.normal => false,
+          CardDirectionMode.reversed => true,
+          CardDirectionMode.random => _rng.nextBool(),
+        };
+        queue.add(
+          ReviewItem(
+            card: c,
+            isReversed: isRev,
+            deckMode: defaultMode,
+            instanceKey: '${c.id}_${isRev ? "rev" : "fwd"}_$i',
+          ),
+        );
+      }
     }
+
+    if (isRandomOrder) {
+      queue.shuffle(_rng);
+    } else {
+      queue.sort((a, b) => a.card.dueDate.compareTo(b.card.dueDate));
+    }
+    _reviewQueue = queue;
 
     notifyListeners();
   }
 
+  /// Démarre la phase Boss Duel avec jusqu'à 3 cartes les plus ratées des 7 derniers jours
+  void startBossDuel(List<ReviewItem> bossItems) {
+    _isBossMode = true;
+    _bossInitialCount = bossItems.length;
+    _bossDefeatedCount = 0;
+    _currentIndex = 0;
+    _requeueSeq = 0;
+    _reviewQueue = List<ReviewItem>.from(bossItems);
+    _resetFlipForNewCard();
+    notifyListeners();
+  }
+
+  void exitBossMode() {
+    _isBossMode = false;
+    _bossInitialCount = 0;
+    _bossDefeatedCount = 0;
+    _reviewQueue = [];
+    _currentIndex = 0;
+    _resetFlipForNewCard();
+    notifyListeners();
+  }
+
   /// Bascule l'ordre aléatoire en direct durant la session
-  /// Conserve la carte courante affichée et mélange/réordonne la suite de la file
   void toggleRandomOrder() {
     _isRandomOrder = !_isRandomOrder;
     if (_reviewQueue.isNotEmpty && _currentIndex < _reviewQueue.length) {
       final current = _reviewQueue[_currentIndex];
       final remaining = _reviewQueue.sublist(_currentIndex + 1);
       if (_isRandomOrder) {
-        remaining.shuffle();
+        remaining.shuffle(_rng);
       } else {
-        remaining.sort((a, b) => a.dueDate.compareTo(b.dueDate));
+        remaining.sort((a, b) => a.card.dueDate.compareTo(b.card.dueDate));
       }
       _reviewQueue = [
         ..._reviewQueue.sublist(0, _currentIndex),
@@ -138,88 +252,204 @@ class ReviewProvider with ChangeNotifier {
     notifyListeners();
   }
 
-  /// Retourne la carte
+  /// Fait cycler le sens d'affichage (Normal -> Inversé -> Aléatoire) en direct dans la session
+  CardDirectionMode cycleDirectionMode([CardDirectionMode? explicitMode]) {
+    _directionMode = explicitMode ?? _directionMode.next;
+    for (int i = _currentIndex; i < _reviewQueue.length; i++) {
+      final old = _reviewQueue[i];
+      final bool isRev = switch (_directionMode) {
+        CardDirectionMode.normal => false,
+        CardDirectionMode.reversed => true,
+        CardDirectionMode.random => _rng.nextBool(),
+      };
+      _reviewQueue[i] = old.copyWith(
+        isReversed: isRev,
+        instanceKey: '${old.card.id}_${isRev ? "rev" : "fwd"}_dir_${++_requeueSeq}',
+      );
+    }
+    _resetFlipForNewCard();
+    notifyListeners();
+    return _directionMode;
+  }
+
+  /// Retourne la carte librement dans les deux sens (multi-flip illimité)
   void flipCard() {
-    if (_isFlipped) return;
-    _isFlipped = true;
+    _isFlipped = !_isFlipped;
+    if (_isFlipped) {
+      _hasRevealedCurrentCard = true;
+    }
     notifyListeners();
   }
 
   /// Note la carte courante et applique l'algorithme FSRS
   FsrsResult? rateCurrentCard({
     required int rating,
-    required bool isIntensiveMinutes,
+    bool? isIntensiveMinutes,
     double desiredRetention = 0.90,
     StorageService? storage,
     StreakProvider? streakProvider,
+    StatsProvider? statsProvider,
+    DateTime? now,
   }) {
-    final card = currentCard;
-    if (card == null) return null;
+    final item = currentItem;
+    if (item == null) return null;
+    final card = item.card;
+    final ref = now ?? DateTime.now();
+    final wasNewCard = card.reps == 0;
+    final useIntensive =
+        isIntensiveMinutes ?? (item.deckMode == FsrsMode.intensiveMinutes);
 
     final result = FsrsService.calculateNextReview(
       reps: card.reps,
       interval: card.interval,
       ease: card.ease,
       rating: rating,
-      isIntensiveMinutes: isIntensiveMinutes,
+      isIntensiveMinutes: useIntensive,
       desiredRetention: desiredRetention,
+      referenceTime: ref,
     );
 
-    // Mettre à jour l'entité
     card.reps = result.reps;
     card.interval = result.interval;
     card.ease = result.ease;
     card.dueDate = result.dueDate;
-    card.lastReviewed = DateTime.now();
+    card.lastReviewed = ref;
 
-    // Persister si storage disponible
-    storage?.saveCard(card);
-
-    // Mettre à jour la streak de révision
-    streakProvider?.recordReview();
-
-    // Si rating 1 (Again), réinsérer la carte à la fin de la file de la session en cours
     if (rating == 1) {
-      _reviewQueue.add(card);
+      card.recordFail(now: ref);
+      _reviewQueue.add(
+        item.copyWith(
+          instanceKey: '${card.id}_again_${++_requeueSeq}',
+        ),
+      );
     }
 
-    // Passer à la carte suivante
+    storage?.saveCard(card);
+    streakProvider?.recordReview(nowOverride: ref);
+    statsProvider?.recordReview(
+      rating: rating,
+      wasNewCard: wasNewCard,
+      nowOverride: ref,
+    );
+
     _currentIndex++;
-    _isFlipped = false;
+    _resetFlipForNewCard();
 
     notifyListeners();
     return result;
   }
 
-  /// Génère 4 choix uniques pour le Mode Colles (QCM)
-  List<String> generateQcmChoices({
-    required Flashcard currentCard,
+  /// Note une carte pendant le Boss Duel en maintenant une cohérence stricte avec FSRS
+  FsrsResult? rateBossCard({
+    required int rating,
+    double desiredRetention = 0.90,
+    StorageService? storage,
+    StreakProvider? streakProvider,
+    StatsProvider? statsProvider,
+    DateTime? now,
+  }) {
+    final item = currentItem;
+    if (item == null) return null;
+    final card = item.card;
+    final ref = now ?? DateTime.now();
+    final useIntensive = item.deckMode == FsrsMode.intensiveMinutes;
+
+    FsrsResult result;
+
+    if (rating == 1) {
+      // Échec face au Boss : pénalité FSRS standard + réinjection dans le duel
+      result = FsrsService.calculateNextReview(
+        reps: card.reps,
+        interval: card.interval,
+        ease: card.ease,
+        rating: 1,
+        isIntensiveMinutes: useIntensive,
+        desiredRetention: desiredRetention,
+        referenceTime: ref,
+      );
+      card.reps = result.reps;
+      card.interval = result.interval;
+      card.ease = result.ease;
+      card.dueDate = result.dueDate;
+      card.lastReviewed = ref;
+      card.recordFail(now: ref);
+      _reviewQueue.add(
+        item.copyWith(
+          instanceKey: '${card.id}_boss_retry_${++_requeueSeq}',
+        ),
+      );
+    } else {
+      final isCardDue = card.dueDate.isBefore(ref) || card.dueDate.isAtSameMomentAs(ref);
+      if (isCardDue) {
+        result = FsrsService.calculateNextReview(
+          reps: card.reps,
+          interval: card.interval,
+          ease: card.ease,
+          rating: rating,
+          isIntensiveMinutes: useIntensive,
+          desiredRetention: desiredRetention,
+          referenceTime: ref,
+        );
+        card.reps = result.reps;
+        card.interval = result.interval;
+        card.ease = result.ease;
+        card.dueDate = result.dueDate;
+        card.lastReviewed = ref;
+      } else {
+        // Carte déjà révisée plus tôt aujourd'hui : micro-consolidation sans double-inflation d'intervalle
+        final double easeDelta = rating == 4 ? 0.05 : (rating == 3 ? 0.02 : 0.0);
+        card.ease = double.parse((card.ease + easeDelta).clamp(1.3, 3.0).toStringAsFixed(2));
+        card.lastReviewed = ref;
+        result = FsrsResult(
+          reps: card.reps,
+          interval: card.interval,
+          ease: card.ease,
+          dueDate: card.dueDate,
+        );
+      }
+      _bossDefeatedCount++;
+    }
+
+    storage?.saveCard(card);
+    streakProvider?.recordReview(nowOverride: ref);
+    if (isBossDefeated) {
+      statsProvider?.recordBossVictory(nowOverride: ref);
+    }
+
+    _currentIndex++;
+    _resetFlipForNewCard();
+    notifyListeners();
+    return result;
+  }
+
+  /// Génère 4 choix uniques pour un `ReviewItem` (en respectant `isReversed` et en mélangeant les distracteurs)
+  List<String> generateQcmChoicesForItem({
+    required ReviewItem item,
     List<Flashcard>? allPoolCards,
     Random? random,
   }) {
-    final rng = random ?? this.random;
-    final correctAnswer = currentCard.back.trim();
+    final rng = random ?? _rng;
+    String answerOf(Flashcard c) =>
+        (item.isReversed ? c.front : c.back).trim();
+
+    final correctAnswer = answerOf(item.card);
     final Set<String> distractors = {};
 
-    // 1. Chercher d'abord dans la file de révision
-    for (var card in _reviewQueue) {
-      final answer = card.back.trim();
+    // 1. Chercher d'abord dans la file de révision MÉLANGÉE (évite les distracteurs répétitifs)
+    final shuffledQueue = List<ReviewItem>.from(_reviewQueue)..shuffle(rng);
+    for (final qItem in shuffledQueue) {
+      final answer = answerOf(qItem.card);
       if (answer != correctAnswer && answer.isNotEmpty) {
         distractors.add(answer);
       }
       if (distractors.length >= 3) break;
     }
 
-    // 2. Si moins de 3 distracteurs, piocher dans le pool global fourni (autres paquets)
+    // 2. Compléter dans le pool global si nécessaire
     if (distractors.length < 3 && allPoolCards != null) {
-      final shuffledPool = List<Flashcard>.from(allPoolCards);
-      if (rng != null) {
-        shuffledPool.shuffle(rng);
-      } else {
-        shuffledPool.shuffle();
-      }
-      for (var card in shuffledPool) {
-        final answer = card.back.trim();
+      final shuffledPool = List<Flashcard>.from(allPoolCards)..shuffle(rng);
+      for (final card in shuffledPool) {
+        final answer = answerOf(card);
         if (answer != correctAnswer && answer.isNotEmpty) {
           distractors.add(answer);
         }
@@ -227,14 +457,29 @@ class ReviewProvider with ChangeNotifier {
       }
     }
 
-    // 3. Assembler les choix et mélanger
-    final choices = <String>[correctAnswer, ...distractors.take(3)];
-    if (rng != null) {
-      choices.shuffle(rng);
-    } else {
-      choices.shuffle();
-    }
+    final choices = <String>[correctAnswer, ...distractors.take(3)]..shuffle(rng);
     return choices;
+  }
+
+  /// Wrapper rétrocompatible pour générer 4 choix uniques
+  List<String> generateQcmChoices({
+    required Flashcard currentCard,
+    List<Flashcard>? allPoolCards,
+    Random? random,
+  }) {
+    final item = currentItem?.card.id == currentCard.id
+        ? currentItem!
+        : ReviewItem(
+            card: currentCard,
+            isReversed: false,
+            deckMode: FsrsMode.intensiveMinutes,
+            instanceKey: '${currentCard.id}_qcm',
+          );
+    return generateQcmChoicesForItem(
+      item: item,
+      allPoolCards: allPoolCards,
+      random: random,
+    );
   }
 
   /// Gère la réponse au QCM
@@ -243,10 +488,10 @@ class ReviewProvider with ChangeNotifier {
     required bool isIntensiveMinutes,
     StorageService? storage,
   }) {
-    final card = currentCard;
-    if (card == null) return false;
+    final item = currentItem;
+    if (item == null) return false;
 
-    final isCorrect = selectedAnswer.trim() == card.back.trim();
+    final isCorrect = selectedAnswer.trim() == item.displayBack.trim();
     final rating = isCorrect ? 4 : 1;
 
     rateCurrentCard(

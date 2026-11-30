@@ -8,7 +8,8 @@ import '../providers/streak_provider.dart';
 import '../theme/catppuccin.dart';
 
 class StatsScreen extends StatefulWidget {
-  const StatsScreen({super.key});
+  final DateTime? nowOverride;
+  const StatsScreen({super.key, this.nowOverride});
 
   @override
   State<StatsScreen> createState() => _StatsScreenState();
@@ -38,13 +39,14 @@ class _StatsScreenState extends State<StatsScreen> {
     final settingsProvider = Provider.of<SettingsProvider>(context);
     final streakProvider = Provider.of<StreakProvider>(context);
 
-    final today = statsProvider.todayStats;
+    final refNow = widget.nowOverride ?? DateTime.now();
+    final today = statsProvider.getStatsForDate(refNow);
     final newLimit = settingsProvider.dailyNewCardsLimit;
     final revLimit = settingsProvider.dailyReviewCardsLimit;
 
     final int accuracyPercent = (today.reviewedCount > 0
             ? today.accuracy * 100
-            : statsProvider.last7DaysAccuracy * 100)
+            : statsProvider.last7DaysAccuracyFor(refNow) * 100)
         .round();
 
     final bestTA = max(
@@ -53,7 +55,7 @@ class _StatsScreenState extends State<StatsScreen> {
     );
 
     const int weeks = 14;
-    final gridEntries = statsProvider.getHeatmapEntries(weeks: weeks);
+    final gridEntries = statsProvider.getHeatmapEntries(weeks: weeks, nowOverride: refNow);
     final selected = _selectedDay ?? today;
 
     return Scaffold(

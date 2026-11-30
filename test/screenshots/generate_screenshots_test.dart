@@ -306,10 +306,10 @@ void main() {
     final data = await setupTestData();
     final reviewProvider = ReviewProvider();
     final statsProvider = StatsProvider();
-    final now = DateTime.now();
+    final now = DateTime(2026, 11, 30, 12, 0);
     final entries = <String, dynamic>{};
     for (int i = 0; i < 42; i++) {
-      final day = now.subtract(Duration(days: i));
+      final day = DateTime(now.year, now.month, now.day - i);
       final y = day.year.toString().padLeft(4, '0');
       final m = day.month.toString().padLeft(2, '0');
       final d = day.day.toString().padLeft(2, '0');
@@ -333,7 +333,7 @@ void main() {
     }, save: false, notify: false);
 
     await tester.pumpWidget(_wrapScreen(
-      home: const StatsScreen(),
+      home: StatsScreen(nowOverride: now),
       storage: data['storage'],
       deckProvider: data['deckProvider'],
       reviewProvider: reviewProvider,
@@ -341,6 +341,10 @@ void main() {
       statsProvider: statsProvider,
     ));
 
+    await tester.runAsync(() async {
+      final element = tester.element(find.byType(StatsScreen));
+      await precacheImage(const AssetImage('assets/boss/boss_mascot.png'), element);
+    });
     await tester.pumpAndSettle();
 
     await expectLater(

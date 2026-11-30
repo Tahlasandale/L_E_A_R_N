@@ -65,18 +65,20 @@ class StatsProvider with ChangeNotifier {
   int get totalReviewsAllTime =>
       _entries.values.fold(0, (sum, e) => sum + e.reviewedCount);
 
-  double get last7DaysAccuracy {
-    final now = DateTime.now();
+  double last7DaysAccuracyFor([DateTime? nowOverride]) {
+    final now = nowOverride ?? DateTime.now();
     int total = 0;
     int success = 0;
     for (int i = 0; i < 7; i++) {
-      final day = now.subtract(Duration(days: i));
+      final day = DateTime(now.year, now.month, now.day - i);
       final entry = getStatsForDate(day);
       total += entry.againCount + entry.hardCount + entry.goodCount + entry.easyCount;
       success += entry.hardCount + entry.goodCount + entry.easyCount;
     }
     return total == 0 ? 0.0 : success / total;
   }
+
+  double get last7DaysAccuracy => last7DaysAccuracyFor();
 
   /// Génère une grille continue alignée sur `weeks` semaines (Lundi -> Dimanche),
   /// incluant toujours la semaine courante.

@@ -10,6 +10,7 @@ import 'package:learn_flashcards/models/flashcard.dart';
 import 'package:learn_flashcards/providers/deck_provider.dart';
 import 'package:learn_flashcards/providers/review_provider.dart';
 import 'package:learn_flashcards/providers/settings_provider.dart';
+import 'package:learn_flashcards/providers/stats_provider.dart';
 import 'package:learn_flashcards/providers/streak_provider.dart';
 import 'package:learn_flashcards/screens/dashboard_screen.dart';
 import 'package:learn_flashcards/screens/deck_detail_screen.dart';
@@ -17,6 +18,7 @@ import 'package:learn_flashcards/screens/deck_manager_screen.dart';
 import 'package:learn_flashcards/screens/qcm_screen.dart';
 import 'package:learn_flashcards/screens/review_screen.dart';
 import 'package:learn_flashcards/screens/settings_screen.dart';
+import 'package:learn_flashcards/screens/stats_screen.dart';
 import 'package:learn_flashcards/services/storage_service.dart';
 import 'package:learn_flashcards/theme/catppuccin.dart';
 
@@ -40,6 +42,7 @@ Widget _wrapScreen({
   required ReviewProvider reviewProvider,
   required SettingsProvider settingsProvider,
   StreakProvider? streakProvider,
+  StatsProvider? statsProvider,
 }) {
   final streak = streakProvider ??
       (StreakProvider()
@@ -49,11 +52,14 @@ Widget _wrapScreen({
           lastReviewDate: DateTime.now(),
         ));
 
+  final stats = statsProvider ?? StatsProvider();
+
   return MultiProvider(
     providers: [
       Provider<StorageService>.value(value: storage),
       ChangeNotifierProvider.value(value: settingsProvider),
       ChangeNotifierProvider.value(value: streak),
+      ChangeNotifierProvider.value(value: stats),
       ChangeNotifierProvider.value(value: deckProvider),
       ChangeNotifierProvider.value(value: reviewProvider),
     ],
@@ -292,6 +298,54 @@ void main() {
     await expectLater(
       find.byType(MaterialApp),
       matchesGoldenFile('../../docs/screenshots/settings.png'),
+    );
+  });
+
+  testWidgets('Screenshot: Stats Screen', (WidgetTester tester) async {
+    setMobileView(tester);
+    final data = await setupTestData();
+    final reviewProvider = ReviewProvider();
+    final statsProvider = StatsProvider();
+    final now = DateTime.now();
+    final entries = <String, dynamic>{};
+    for (int i = 0; i < 42; i++) {
+      final day = now.subtract(Duration(days: i));
+      final y = day.year.toString().padLeft(4, '0');
+      final m = day.month.toString().padLeft(2, '0');
+      final d = day.day.toString().padLeft(2, '0');
+      final key = '$y-$m-$d';
+      final count = (i * 7 + 3) % 40;
+      entries[key] = {
+        'dateKey': key,
+        'reviewedCount': count,
+        'newCardsCount': count < 4 ? count : 4,
+        'againCount': count ~/ 5,
+        'hardCount': count ~/ 6,
+        'goodCount': count - (count ~/ 5) - (count ~/ 6),
+        'easyCount': 0,
+        'bossCompleted': i % 4 == 0,
+        'bestTimeAttackScore': i == 0 ? 24 : 0,
+      };
+    }
+    await statsProvider.importJson({
+      'allTimeBestTimeAttackScore': 24,
+      'entries': entries,
+    }, save: false, notify: false);
+
+    await tester.pumpWidget(_wrapScreen(
+      home: const StatsScreen(),
+      storage: data['storage'],
+      deckProvider: data['deckProvider'],
+      reviewProvider: reviewProvider,
+      settingsProvider: data['settingsProvider'],
+      statsProvider: statsProvider,
+    ));
+
+    await tester.pumpAndSettle();
+
+    await expectLater(
+      find.byType(MaterialApp),
+      matchesGoldenFile('../../docs/screenshots/stats.png'),
     );
   });
 }

@@ -6,6 +6,7 @@ import 'package:learn_flashcards/models/flashcard.dart';
 import 'package:learn_flashcards/providers/deck_provider.dart';
 import 'package:learn_flashcards/providers/review_provider.dart';
 import 'package:learn_flashcards/providers/settings_provider.dart';
+import 'package:learn_flashcards/providers/stats_provider.dart';
 import 'package:learn_flashcards/providers/streak_provider.dart';
 import 'package:learn_flashcards/screens/main_navigation_screen.dart';
 import 'package:learn_flashcards/screens/settings_screen.dart';
@@ -139,7 +140,7 @@ void main() {
     expect(find.text('Question mathématique avec formule longue'), findsOneWidget);
   });
 
-  testWidgets('MainNavigationScreen permet de naviguer au swipe entre Accueil, Mes Paquets et Réglages', (WidgetTester tester) async {
+  testWidgets('MainNavigationScreen permet de naviguer au swipe entre Accueil, Mes Paquets, Stats et Réglages', (WidgetTester tester) async {
     final fakeStorage = _FakeStorageService();
 
     await tester.pumpWidget(
@@ -150,6 +151,7 @@ void main() {
           ChangeNotifierProvider(create: (_) => DeckProvider(fakeStorage)),
           ChangeNotifierProvider(create: (_) => ReviewProvider()),
           ChangeNotifierProvider(create: (_) => StreakProvider()),
+          ChangeNotifierProvider(create: (_) => StatsProvider()),
         ],
         child: const MaterialApp(
           home: MainNavigationScreen(),
@@ -164,23 +166,25 @@ void main() {
     expect(find.text('Nouveau Paquet 📚'), findsNothing);
     expect(find.text('Taux de Rétention FSRS'), findsNothing);
 
-    // Swipe vers la gauche (doigt va de droite à gauche -> affiche Mes Paquets)
-    await tester.drag(find.byType(PageView), const Offset(-450, 0));
+    // Swipe vers la gauche -> affiche Mes Paquets
+    await tester.flingFrom(const Offset(600, 120), const Offset(-450, 0), 1000);
     await tester.pumpAndSettle();
-
     expect(find.text('Mes Paquets 📚'), findsOneWidget);
 
-    // Swipe vers la gauche à nouveau -> affiche Réglages
-    await tester.drag(find.byType(PageView), const Offset(-450, 0));
+    // Swipe vers la gauche -> affiche Stats
+    await tester.flingFrom(const Offset(600, 120), const Offset(-450, 0), 1000);
     await tester.pumpAndSettle();
+    expect(find.text('Statistiques 📊'), findsOneWidget);
 
+    // Swipe vers la gauche -> affiche Réglages
+    await tester.flingFrom(const Offset(600, 120), const Offset(-450, 0), 1000);
+    await tester.pumpAndSettle();
     expect(find.text('Taux de Rétention FSRS'), findsOneWidget);
 
-    // Swipe vers la droite -> revient à Mes Paquets
-    await tester.drag(find.byType(PageView), const Offset(450, 0));
+    // Swipe vers la droite -> revient à Stats
+    await tester.flingFrom(const Offset(200, 120), const Offset(450, 0), 1000);
     await tester.pumpAndSettle();
-
-    expect(find.text('Mes Paquets 📚'), findsOneWidget);
+    expect(find.text('Statistiques 📊'), findsOneWidget);
 
     // Tap sur le bouton Accueil de la barre de navigation
     await tester.tap(find.text('Accueil'));

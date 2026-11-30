@@ -6,6 +6,7 @@ import 'package:learn_flashcards/models/flashcard.dart';
 import 'package:learn_flashcards/providers/deck_provider.dart';
 import 'package:learn_flashcards/providers/review_provider.dart';
 import 'package:learn_flashcards/providers/settings_provider.dart';
+import 'package:learn_flashcards/providers/stats_provider.dart';
 import 'package:learn_flashcards/providers/streak_provider.dart';
 import 'package:learn_flashcards/screens/qcm_screen.dart';
 import 'package:learn_flashcards/services/storage_service.dart';
@@ -40,6 +41,7 @@ Widget _buildTestApp({
       ChangeNotifierProvider<ReviewProvider>.value(value: reviewProvider),
       ChangeNotifierProvider<SettingsProvider>.value(value: settingsProvider),
       ChangeNotifierProvider<StreakProvider>.value(value: streakProvider ?? StreakProvider()),
+      ChangeNotifierProvider<StatsProvider>.value(value: StatsProvider()),
     ],
     child: MaterialApp(
       home: child,

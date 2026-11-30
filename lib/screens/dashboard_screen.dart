@@ -1,15 +1,19 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../models/deck.dart';
+import '../models/review_item.dart';
 import '../providers/deck_provider.dart';
 import '../providers/review_provider.dart';
+import '../providers/settings_provider.dart';
+import '../providers/stats_provider.dart';
 import '../providers/streak_provider.dart';
-import '../services/storage_service.dart';
 import '../theme/catppuccin.dart';
 import '../widgets/kawaii_button.dart';
-import 'review_screen.dart';
-import 'qcm_screen.dart';
 import 'csv_io_modal.dart';
+import 'qcm_screen.dart';
+import 'review_screen.dart';
+import 'time_attack_screen.dart';
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
@@ -20,34 +24,6 @@ class DashboardScreen extends StatefulWidget {
 
 class _DashboardScreenState extends State<DashboardScreen> {
   bool _isRandomOrder = false;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final storage = Provider.of<StorageService>(context, listen: false);
-      if (storage.didAutoRestoreFromMirror) {
-        storage.didAutoRestoreFromMirror = false;
-        final deckProvider = Provider.of<DeckProvider>(context, listen: false);
-        deckProvider.loadDecks();
-        final streakProvider = Provider.of<StreakProvider>(context, listen: false);
-        streakProvider.init();
-        final messenger = ScaffoldMessenger.of(context);
-
-        messenger.showSnackBar(
-          SnackBar(
-            backgroundColor: Catppuccin.mantle,
-            duration: const Duration(seconds: 4),
-            content: Text(
-              '🎉 Sauvegarde restaurée automatiquement (${storage.autoRestoredDeckCount} paquets, ${storage.autoRestoredCardCount} cartes) !',
-              style: const TextStyle(color: Catppuccin.green, fontWeight: FontWeight.bold),
-            ),
-          ),
-        );
-      }
-    });
-  }
 
   void _toggleRandom() {
     setState(() {
@@ -67,28 +43,71 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
+  Future<void> _cycleDirection(SettingsProvider settingsProvider) async {
+    HapticFeedback.lightImpact();
+    final next = await settingsProvider.cycleCardDirectionMode();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: Catppuccin.mantle,
+        duration: const Duration(milliseconds: 1000),
+        content: Text(
+          '${next.emoji} Sens d\'affichage : ${next.label}',
+          style: const TextStyle(color: Catppuccin.lavender, fontWeight: FontWeight.bold),
+        ),
+      ),
+    );
+  }
+
   void _startClassicReview() {
     final deckProvider = Provider.of<DeckProvider>(context, listen: false);
     final reviewProvider = Provider.of<ReviewProvider>(context, listen: false);
+    final settingsProvider = Provider.of<SettingsProvider>(context, listen: false);
+    final statsProvider = Provider.of<StatsProvider>(context, listen: false);
 
-    var cardsToReview = deckProvider.getDueCardsForSelected();
-    if (cardsToReview.isEmpty) {
-      // Proposer de réviser toutes les cartes de la sélection en entraînement
+    final selectedIds = deckProvider.selectedDeckIds.toList();
+    final allDue = deckProvider.getDueCardsForSelected();
+    final quotaCards = deckProvider.getDailyDueCardsForSelected(
+      dailyNewCardsLimit: settingsProvider.dailyNewCardsLimit,
+      dailyReviewCardsLimit: settingsProvider.dailyReviewCardsLimit,
+      todayNewCardsCount: statsProvider.todayNewCardsCount,
+      todayReviewedCount: statsProvider.todayReviewedCount,
+    );
+
+    if (quotaCards.isEmpty) {
       final allCards = deckProvider.getAllCardsForSelected();
       if (allCards.isEmpty) {
         _showNoCardsDialog('Aucune carte dans les paquets sélectionnés.');
         return;
       }
+
+      final String title = allDue.isEmpty
+          ? '✨ Aucune carte en attente !'
+          : '🎯 Quota du jour atteint !';
+      final String message = allDue.isEmpty
+          ? 'Tu as révisé toutes tes cartes dues. Veux-tu t\'entraîner librement sur les ${allCards.length} cartes sélectionnées ?'
+          : 'Tu as déjà atteint ta limite quotidienne (${statsProvider.todayReviewedCount} révisions). Veux-tu continuer en entraînement libre sur les ${allCards.length} cartes sélectionnées ?';
+
       _showAllCardsOptionDialog(
-        title: '✨ Aucune carte en attente !',
-        message: 'Tu as révisé toutes tes cartes dues. Veux-tu t\'entraîner librement sur les ${allCards.length} cartes sélectionnées ?',
+        title: title,
+        message: message,
         onConfirm: () {
-          reviewProvider.initSession(cards: allCards, isRandomOrder: _isRandomOrder);
+          final items = deckProvider.buildReviewItems(
+            allCards,
+            directionMode: settingsProvider.cardDirectionMode,
+          );
+          reviewProvider.initSession(
+            items: items,
+            isRandomOrder: _isRandomOrder,
+            directionMode: settingsProvider.cardDirectionMode,
+          );
           Navigator.push(
             context,
             MaterialPageRoute(
               builder: (_) => ReviewScreen(
                 isIntensiveMinutes: deckProvider.isSelectedModeIntensive,
+                isDailyQuotaSession: true,
+                sessionDeckIds: selectedIds,
               ),
             ),
           );
@@ -97,20 +116,31 @@ class _DashboardScreenState extends State<DashboardScreen> {
       return;
     }
 
-    reviewProvider.initSession(cards: cardsToReview, isRandomOrder: _isRandomOrder);
+    final items = deckProvider.buildReviewItems(
+      quotaCards,
+      directionMode: settingsProvider.cardDirectionMode,
+    );
+    reviewProvider.initSession(
+      items: items,
+      isRandomOrder: _isRandomOrder,
+      directionMode: settingsProvider.cardDirectionMode,
+    );
     Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => ReviewScreen(
           isIntensiveMinutes: deckProvider.isSelectedModeIntensive,
+          isDailyQuotaSession: true,
+          sessionDeckIds: selectedIds,
         ),
       ),
     );
   }
 
-  void _startQcm() async {
+  Future<void> _startQcm() async {
     final deckProvider = Provider.of<DeckProvider>(context, listen: false);
     final reviewProvider = Provider.of<ReviewProvider>(context, listen: false);
+    final settingsProvider = Provider.of<SettingsProvider>(context, listen: false);
 
     var cardsToReview = deckProvider.getDueCardsForSelected();
     if (cardsToReview.isEmpty) {
@@ -123,8 +153,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
 
     final poolCards = await deckProvider.getAllCardsPool();
+    final items = deckProvider.buildReviewItems(
+      cardsToReview,
+      directionMode: settingsProvider.cardDirectionMode,
+    );
 
-    reviewProvider.initSession(cards: cardsToReview, isRandomOrder: _isRandomOrder);
+    reviewProvider.initSession(
+      items: items,
+      isRandomOrder: _isRandomOrder,
+      directionMode: settingsProvider.cardDirectionMode,
+    );
     if (!mounted) return;
 
     Navigator.push(
@@ -132,7 +170,36 @@ class _DashboardScreenState extends State<DashboardScreen> {
       MaterialPageRoute(
         builder: (_) => QcmScreen(
           poolCards: poolCards,
+          sessionItems: items,
           isIntensiveMinutes: deckProvider.isSelectedModeIntensive,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _startTimeAttack() async {
+    final deckProvider = Provider.of<DeckProvider>(context, listen: false);
+    final settingsProvider = Provider.of<SettingsProvider>(context, listen: false);
+
+    final selectedCards = deckProvider.getAllCardsForSelected();
+    if (selectedCards.isEmpty) {
+      _showNoCardsDialog('Aucune carte dans les paquets sélectionnés.');
+      return;
+    }
+
+    final poolCards = await deckProvider.getAllCardsPool();
+    final items = deckProvider.buildReviewItems(
+      selectedCards,
+      directionMode: settingsProvider.cardDirectionMode,
+    );
+    if (!mounted) return;
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => TimeAttackScreen(
+          sessionItems: items,
+          poolCards: poolCards,
         ),
       ),
     );
@@ -249,7 +316,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           );
         },
       ),
-    );
+    ).whenComplete(controller.dispose);
   }
 
   Widget _buildStreakBanner(StreakProvider streakProvider) {
@@ -386,7 +453,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Widget build(BuildContext context) {
     final deckProvider = Provider.of<DeckProvider>(context);
     final streakProvider = Provider.of<StreakProvider>(context);
+    final settingsProvider = Provider.of<SettingsProvider>(context);
+    final statsProvider = Provider.of<StatsProvider>(context);
     final decks = deckProvider.decks;
+    final dirMode = settingsProvider.cardDirectionMode;
+
+    final revLimit = settingsProvider.dailyReviewCardsLimit;
+    final newLimit = settingsProvider.dailyNewCardsLimit;
+    final quotaRevStr = revLimit <= 0 ? '∞' : '$revLimit';
+    final quotaNewStr = newLimit <= 0 ? '∞' : '$newLimit';
 
     return Scaffold(
       appBar: AppBar(
@@ -395,14 +470,32 @@ class _DashboardScreenState extends State<DashboardScreen> {
           style: TextStyle(
             color: Catppuccin.sky,
             fontWeight: FontWeight.w900,
-            fontSize: 22,
+            fontSize: 21,
           ),
         ),
         actions: [
+          // Sens 3 états à côté de l'option Aléatoire
+          TextButton.icon(
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: () => _cycleDirection(settingsProvider),
+            icon: Text(dirMode.emoji, style: const TextStyle(fontSize: 16)),
+            label: Text(
+              dirMode.shortLabel,
+              style: TextStyle(
+                color: dirMode == CardDirectionMode.normal ? Catppuccin.overlay : Catppuccin.lavender,
+                fontWeight: FontWeight.w900,
+                fontSize: 11.5,
+              ),
+            ),
+          ),
           IconButton(
             icon: Text(
               _isRandomOrder ? '🔀' : '⬇️',
-              style: const TextStyle(fontSize: 20),
+              style: const TextStyle(fontSize: 19),
             ),
             tooltip: _isRandomOrder ? 'Ordre Aléatoire' : 'Ordre Chronologique',
             onPressed: _toggleRandom,
@@ -411,7 +504,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             onTap: () => _showStreakDialog(context, streakProvider),
             borderRadius: BorderRadius.circular(16),
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
               decoration: BoxDecoration(
                 color: streakProvider.reviewedToday
                     ? Catppuccin.green.withValues(alpha: 0.15)
@@ -433,9 +526,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 children: [
                   Text(
                     streakProvider.currentStreak > 0 ? '🔥' : '❄️',
-                    style: const TextStyle(fontSize: 15),
+                    style: const TextStyle(fontSize: 14),
                   ),
-                  const SizedBox(width: 4),
+                  const SizedBox(width: 3),
                   Text(
                     '${streakProvider.currentStreak}',
                     style: TextStyle(
@@ -445,7 +538,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               ? Catppuccin.red
                               : Catppuccin.peach,
                       fontWeight: FontWeight.w900,
-                      fontSize: 14,
+                      fontSize: 13,
                     ),
                   ),
                 ],
@@ -453,13 +546,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
           ),
           const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 12.0),
+            padding: EdgeInsets.symmetric(horizontal: 10.0),
             child: Center(
               child: Text(
                 '(◕‿◕)',
                 style: TextStyle(
                   color: Catppuccin.blue,
-                  fontSize: 20,
+                  fontSize: 18,
                   fontWeight: FontWeight.bold,
                 ),
               ),
@@ -478,7 +571,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     children: [
                       // --- PROGRESSION CARD ---
                       Container(
-                        padding: const EdgeInsets.all(22),
+                        padding: const EdgeInsets.all(20),
                         decoration: BoxDecoration(
                           color: Catppuccin.mantle,
                           borderRadius: BorderRadius.circular(28),
@@ -496,12 +589,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             const Text(
                               r'\(^ヮ^)/',
                               style: TextStyle(
-                                fontSize: 26,
+                                fontSize: 24,
                                 color: Catppuccin.text,
                                 fontWeight: FontWeight.bold,
                               ),
                             ),
-                            const SizedBox(height: 8),
+                            const SizedBox(height: 6),
                             const Text(
                               'Progression',
                               style: TextStyle(
@@ -510,7 +603,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 color: Catppuccin.text,
                               ),
                             ),
-                            const SizedBox(height: 16),
+                            const SizedBox(height: 14),
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceAround,
                               children: [
@@ -520,7 +613,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                       Text(
                                         '${deckProvider.totalCardsCount}',
                                         style: const TextStyle(
-                                          fontSize: 30,
+                                          fontSize: 28,
                                           fontWeight: FontWeight.w900,
                                           color: Catppuccin.sky,
                                         ),
@@ -529,14 +622,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                     ],
                                   ),
                                 ),
-                                Container(width: 2, height: 36, color: Catppuccin.surface0),
+                                Container(width: 2, height: 34, color: Catppuccin.surface0),
                                 Expanded(
                                   child: Column(
                                     children: [
                                       Text(
                                         '${deckProvider.selectedDueCardsCount}',
                                         style: const TextStyle(
-                                          fontSize: 30,
+                                          fontSize: 28,
                                           fontWeight: FontWeight.w900,
                                           color: Catppuccin.blue,
                                         ),
@@ -545,7 +638,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                     ],
                                   ),
                                 ),
-                                Container(width: 2, height: 36, color: Catppuccin.surface0),
+                                Container(width: 2, height: 34, color: Catppuccin.surface0),
                                 Expanded(
                                   child: InkWell(
                                     onTap: () => _showStreakDialog(context, streakProvider),
@@ -557,13 +650,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                           children: [
                                             Text(
                                               streakProvider.currentStreak > 0 ? '🔥' : '❄️',
-                                              style: const TextStyle(fontSize: 20),
+                                              style: const TextStyle(fontSize: 19),
                                             ),
                                             const SizedBox(width: 3),
                                             Text(
                                               '${streakProvider.currentStreak}',
                                               style: TextStyle(
-                                                fontSize: 30,
+                                                fontSize: 28,
                                                 fontWeight: FontWeight.w900,
                                                 color: streakProvider.reviewedToday
                                                     ? Catppuccin.green
@@ -590,12 +683,37 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 ),
                               ],
                             ),
-                            const SizedBox(height: 16),
+                            const SizedBox(height: 12),
+                            // Pilule Quotas du jour
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                              decoration: BoxDecoration(
+                                color: Catppuccin.crust,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: Catppuccin.surface0),
+                              ),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  const Text('🎯 Quotas : ', style: TextStyle(color: Catppuccin.subtext, fontSize: 11.5, fontWeight: FontWeight.bold)),
+                                  Text(
+                                    'Nouv. ${statsProvider.todayNewCardsCount}/$quotaNewStr',
+                                    style: const TextStyle(color: Catppuccin.sky, fontSize: 11.5, fontWeight: FontWeight.w900),
+                                  ),
+                                  const Text('  •  ', style: TextStyle(color: Catppuccin.overlay)),
+                                  Text(
+                                    'Total ${statsProvider.todayReviewedCount}/$quotaRevStr',
+                                    style: const TextStyle(color: Catppuccin.blue, fontSize: 11.5, fontWeight: FontWeight.w900),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 12),
                             _buildStreakBanner(streakProvider),
                           ],
                         ),
                       ),
-                      const SizedBox(height: 24),
+                      const SizedBox(height: 22),
 
                       // --- CHIPS SÉLECTION DE PAQUETS ---
                       Row(
@@ -649,19 +767,49 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           );
                         }).toList(),
                       ),
-                      const SizedBox(height: 32),
+                      const SizedBox(height: 28),
 
                       // --- BOUTONS D'ACTION PRINCIPAUX ---
                       KawaiiButton(
-                        height: 58,
+                        height: 56,
                         onPressed: _startClassicReview,
-                        child: const Text('Révision Classique 🃏', style: TextStyle(fontSize: 18)),
+                        child: const Text('Révision Classique 🃏', style: TextStyle(fontSize: 17)),
                       ),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 14),
                       KawaiiButton.secondary(
-                        height: 58,
+                        height: 56,
                         onPressed: _startQcm,
-                        child: const Text('Entraînement QCM 📝', style: TextStyle(fontSize: 18)),
+                        child: const Text('Entraînement QCM 📝', style: TextStyle(fontSize: 17)),
+                      ),
+                      const SizedBox(height: 14),
+                      // --- MODE TIME ATTACK (2 MIN • +10s) ---
+                      GestureDetector(
+                        onTap: _startTimeAttack,
+                        child: Container(
+                          height: 54,
+                          decoration: BoxDecoration(
+                            color: Catppuccin.peach,
+                            borderRadius: BorderRadius.circular(24),
+                            border: Border.all(color: Catppuccin.surface0, width: 3.5),
+                            boxShadow: const [
+                              BoxShadow(
+                                color: Catppuccin.surface0,
+                                offset: Offset(0, 5),
+                                blurRadius: 0,
+                              ),
+                            ],
+                          ),
+                          child: const Center(
+                            child: Text(
+                              'Time Attack ⏱️ (2 min • +10s)',
+                              style: TextStyle(
+                                color: Catppuccin.crust,
+                                fontWeight: FontWeight.w900,
+                                fontSize: 16,
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
                     ],
                   ),
@@ -697,7 +845,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
             const SizedBox(height: 14),
             KawaiiButton.secondary(
               onPressed: () async {
-                // Créer un paquet par défaut puis ouvrir l'import
                 final provider = Provider.of<DeckProvider>(context, listen: false);
                 final deck = await provider.createDeck('Général');
                 if (mounted) {

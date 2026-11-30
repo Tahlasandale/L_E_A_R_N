@@ -1,0 +1,574 @@
+import 'dart:math';
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+import '../models/daily_stats.dart';
+import '../providers/settings_provider.dart';
+import '../providers/stats_provider.dart';
+import '../providers/streak_provider.dart';
+import '../theme/catppuccin.dart';
+
+class StatsScreen extends StatefulWidget {
+  const StatsScreen({super.key});
+
+  @override
+  State<StatsScreen> createState() => _StatsScreenState();
+}
+
+class _StatsScreenState extends State<StatsScreen> {
+  DailyStatsEntry? _selectedDay;
+
+  Color _heatmapColor(int level) {
+    switch (level) {
+      case 1:
+        return Catppuccin.green.withValues(alpha: 0.25);
+      case 2:
+        return Catppuccin.green.withValues(alpha: 0.48);
+      case 3:
+        return Catppuccin.green.withValues(alpha: 0.72);
+      case 4:
+        return Catppuccin.green;
+      default:
+        return Catppuccin.surface0.withValues(alpha: 0.65);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final statsProvider = Provider.of<StatsProvider>(context);
+    final settingsProvider = Provider.of<SettingsProvider>(context);
+    final streakProvider = Provider.of<StreakProvider>(context);
+
+    final today = statsProvider.todayStats;
+    final newLimit = settingsProvider.dailyNewCardsLimit;
+    final revLimit = settingsProvider.dailyReviewCardsLimit;
+
+    final int accuracyPercent = (today.reviewedCount > 0
+            ? today.accuracy * 100
+            : statsProvider.last7DaysAccuracy * 100)
+        .round();
+
+    final bestTA = max(
+      statsProvider.allTimeBestTimeAttackScore,
+      settingsProvider.bestTimeAttackScore,
+    );
+
+    const int weeks = 14;
+    final gridEntries = statsProvider.getHeatmapEntries(weeks: weeks);
+    final selected = _selectedDay ?? today;
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text(
+          'Statistiques 📊',
+          style: TextStyle(fontWeight: FontWeight.w900, color: Catppuccin.sky),
+        ),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(18.0),
+        children: [
+          // --- BENTO 2x2 KPI GRID ---
+          Row(
+            children: [
+              Expanded(
+                child: _buildBentoCard(
+                  emoji: '🎯',
+                  title: 'Quotas du jour',
+                  accent: Catppuccin.blue,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _buildQuotaRow(
+                        label: 'Révisions',
+                        value: today.reviewedCount,
+                        limit: revLimit,
+                        color: Catppuccin.blue,
+                      ),
+                      const SizedBox(height: 8),
+                      _buildQuotaRow(
+                        label: 'Nouvelles',
+                        value: today.newCardsCount,
+                        limit: newLimit,
+                        color: Catppuccin.sky,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _buildBentoCard(
+                  emoji: '✨',
+                  title: 'Précision',
+                  accent: Catppuccin.green,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '$accuracyPercent%',
+                        style: const TextStyle(
+                          fontSize: 30,
+                          fontWeight: FontWeight.w900,
+                          color: Catppuccin.green,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        today.reviewedCount > 0
+                            ? '${today.reviewedCount} carte(s) aujourd\'hui'
+                            : 'Moyenne sur 7 jours',
+                        style: const TextStyle(
+                          color: Catppuccin.subtext,
+                          fontSize: 11.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: _buildBentoCard(
+                  emoji: streakProvider.currentStreak > 0 ? '🔥' : '❄️',
+                  title: 'Série',
+                  accent: Catppuccin.peach,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${streakProvider.currentStreak} j',
+                        style: const TextStyle(
+                          fontSize: 28,
+                          fontWeight: FontWeight.w900,
+                          color: Catppuccin.peach,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Record : ${streakProvider.bestStreak} j 🏆',
+                        style: const TextStyle(
+                          color: Catppuccin.subtext,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _buildBentoCard(
+                  emoji: '⏱️',
+                  title: 'Time Attack',
+                  accent: Catppuccin.mauve,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '$bestTA pts',
+                        style: const TextStyle(
+                          fontSize: 28,
+                          fontWeight: FontWeight.w900,
+                          color: Catppuccin.mauve,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Auj. : ${today.bestTimeAttackScore} pts',
+                        style: const TextStyle(
+                          color: Catppuccin.subtext,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 20),
+
+          // --- HEATMAP ACTIVITÉ STYLE GITHUB ---
+          Container(
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              color: Catppuccin.mantle,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: Catppuccin.surface0, width: 2.5),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Text('🟩', style: TextStyle(fontSize: 18)),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'Activité (98 derniers jours)',
+                        style: TextStyle(
+                          color: Catppuccin.text,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 16,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      '${statsProvider.totalReviewsAllTime} total',
+                      style: const TextStyle(
+                        color: Catppuccin.green,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Padding(
+                      padding: EdgeInsets.only(right: 8, top: 2),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          SizedBox(height: 16, child: Text('L', style: TextStyle(color: Catppuccin.overlay, fontSize: 10))),
+                          SizedBox(height: 4),
+                          SizedBox(height: 16),
+                          SizedBox(height: 4),
+                          SizedBox(height: 16, child: Text('M', style: TextStyle(color: Catppuccin.overlay, fontSize: 10))),
+                          SizedBox(height: 4),
+                          SizedBox(height: 16),
+                          SizedBox(height: 4),
+                          SizedBox(height: 16, child: Text('V', style: TextStyle(color: Catppuccin.overlay, fontSize: 10))),
+                          SizedBox(height: 4),
+                          SizedBox(height: 16),
+                          SizedBox(height: 4),
+                          SizedBox(height: 16, child: Text('D', style: TextStyle(color: Catppuccin.overlay, fontSize: 10))),
+                        ],
+                      ),
+                    ),
+                    Expanded(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        reverse: true,
+                        child: Row(
+                          children: List.generate(weeks, (w) {
+                            return Padding(
+                              padding: const EdgeInsets.only(right: 4),
+                              child: Column(
+                                children: List.generate(7, (d) {
+                                  final entry = gridEntries[w * 7 + d];
+                                  final isSelected = entry.dateKey == selected.dateKey;
+                                  return GestureDetector(
+                                    onTap: () => setState(() => _selectedDay = entry),
+                                    child: Container(
+                                      width: 16,
+                                      height: 16,
+                                      margin: const EdgeInsets.only(bottom: 4),
+                                      decoration: BoxDecoration(
+                                        color: _heatmapColor(entry.intensityLevel),
+                                        borderRadius: BorderRadius.circular(4),
+                                        border: isSelected
+                                            ? Border.all(color: Catppuccin.sky, width: 1.8)
+                                            : entry.bossCompleted
+                                                ? Border.all(color: Catppuccin.yellow, width: 1.2)
+                                                : null,
+                                      ),
+                                    ),
+                                  );
+                                }),
+                              ),
+                            );
+                          }),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    const Text('Moins', style: TextStyle(color: Catppuccin.overlay, fontSize: 10)),
+                    const SizedBox(width: 6),
+                    for (int lvl = 0; lvl <= 4; lvl++)
+                      Container(
+                        width: 11,
+                        height: 11,
+                        margin: const EdgeInsets.only(right: 3),
+                        decoration: BoxDecoration(
+                          color: _heatmapColor(lvl),
+                          borderRadius: BorderRadius.circular(3),
+                        ),
+                      ),
+                    const SizedBox(width: 3),
+                    const Text('Plus', style: TextStyle(color: Catppuccin.overlay, fontSize: 10)),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: BoxDecoration(
+                    color: Catppuccin.crust,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: Catppuccin.surface0),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '📅 ${selected.dateKey} : ${selected.reviewedCount} rév. • ${selected.newCardsCount} nouv.',
+                          style: const TextStyle(
+                            color: Catppuccin.text,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                      if (selected.bossCompleted)
+                        const Text('🏆 Boss', style: TextStyle(color: Catppuccin.yellow, fontSize: 11.5, fontWeight: FontWeight.w900)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 20),
+
+          // --- RÉPARTITION DES 4 NOTES AUJOURD'HUI ---
+          Container(
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              color: Catppuccin.mantle,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: Catppuccin.surface0, width: 2.5),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Répartition des notes (aujourd\'hui)',
+                  style: TextStyle(
+                    color: Catppuccin.text,
+                    fontWeight: FontWeight.w900,
+                    fontSize: 16,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                _buildRatingsBar(today),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 6,
+                  children: [
+                    _buildLegendDot('À revoir (${today.againCount})', Catppuccin.red),
+                    _buildLegendDot('Trop dur (${today.hardCount})', Catppuccin.peach),
+                    _buildLegendDot('Je sais (${today.goodCount})', Catppuccin.green),
+                    _buildLegendDot('Trop facile (${today.easyCount})', Catppuccin.blue),
+                  ],
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 20),
+
+          // --- TROPHÉES BOSS & TOTAL ---
+          Container(
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(
+              color: Catppuccin.mantle,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: Catppuccin.mauve.withValues(alpha: 0.6), width: 2.5),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 52,
+                  height: 52,
+                  decoration: BoxDecoration(
+                    color: Catppuccin.crust,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: Catppuccin.mauve, width: 2),
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Image.asset(
+                    'assets/boss/boss_mascot.png',
+                    fit: BoxFit.cover,
+                    errorBuilder: (context, error, stackTrace) =>
+                        const Center(child: Text('⚔️', style: TextStyle(fontSize: 26))),
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Duels Boss de fin de journée',
+                        style: TextStyle(
+                          color: Catppuccin.mauve,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 15,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Boss vaincus au total : ${statsProvider.totalBossDefeated} 🏆',
+                        style: const TextStyle(color: Catppuccin.text, fontSize: 13, fontWeight: FontWeight.bold),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        today.bossCompleted
+                            ? '✅ Boss du jour déjà terrassé !'
+                            : '⚔️ Boss du jour prêt en fin de quota.',
+                        style: TextStyle(
+                          color: today.bossCompleted ? Catppuccin.green : Catppuccin.subtext,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBentoCard({
+    required String emoji,
+    required String title,
+    required Color accent,
+    required Widget child,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Catppuccin.mantle,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: accent.withValues(alpha: 0.55), width: 2.5),
+        boxShadow: const [
+          BoxShadow(
+            color: Catppuccin.surface0,
+            offset: Offset(0, 4),
+            blurRadius: 0,
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(emoji, style: const TextStyle(fontSize: 16)),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  title,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Catppuccin.subtext,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          child,
+        ],
+      ),
+    );
+  }
+
+  Widget _buildQuotaRow({
+    required String label,
+    required int value,
+    required int limit,
+    required Color color,
+  }) {
+    final String limitText = limit <= 0 ? '∞' : '$limit';
+    final double ratio = limit <= 0 ? (value > 0 ? 1.0 : 0.0) : (value / limit).clamp(0.0, 1.0);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(label, style: const TextStyle(color: Catppuccin.text, fontSize: 11.5, fontWeight: FontWeight.bold)),
+            Text('$value / $limitText', style: TextStyle(color: color, fontSize: 11.5, fontWeight: FontWeight.w900)),
+          ],
+        ),
+        const SizedBox(height: 3),
+        ClipRRect(
+          borderRadius: BorderRadius.circular(4),
+          child: LinearProgressIndicator(
+            value: ratio,
+            minHeight: 5,
+            backgroundColor: Catppuccin.surface0,
+            valueColor: AlwaysStoppedAnimation<Color>(color),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildRatingsBar(DailyStatsEntry today) {
+    final total = today.againCount + today.hardCount + today.goodCount + today.easyCount;
+    if (total == 0) {
+      return Container(
+        height: 12,
+        decoration: BoxDecoration(
+          color: Catppuccin.surface0,
+          borderRadius: BorderRadius.circular(8),
+        ),
+      );
+    }
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: SizedBox(
+        height: 14,
+        child: Row(
+          children: [
+            if (today.againCount > 0)
+              Expanded(flex: today.againCount, child: Container(color: Catppuccin.red)),
+            if (today.hardCount > 0)
+              Expanded(flex: today.hardCount, child: Container(color: Catppuccin.peach)),
+            if (today.goodCount > 0)
+              Expanded(flex: today.goodCount, child: Container(color: Catppuccin.green)),
+            if (today.easyCount > 0)
+              Expanded(flex: today.easyCount, child: Container(color: Catppuccin.blue)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLegendDot(String label, Color color) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 10,
+          height: 10,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 5),
+        Text(label, style: const TextStyle(color: Catppuccin.subtext, fontSize: 11.5, fontWeight: FontWeight.bold)),
+      ],
+    );
+  }
+}

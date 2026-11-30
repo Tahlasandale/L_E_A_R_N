@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../providers/deck_provider.dart';
 import '../providers/settings_provider.dart';
+import '../providers/stats_provider.dart';
 import '../providers/streak_provider.dart';
 import '../services/file_saver/file_saver.dart';
 import '../services/notification_service.dart';
@@ -67,19 +68,48 @@ class SettingsScreen extends StatelessWidget {
     );
   }
 
+  Widget _buildQuotaPresetChip({
+    required int currentValue,
+    required int targetValue,
+    required String label,
+    required Color accent,
+    required ValueChanged<int> onTap,
+  }) {
+    final isSelected = currentValue == targetValue;
+    return GestureDetector(
+      onTap: () {
+        HapticFeedback.lightImpact();
+        onTap(targetValue);
+      },
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: isSelected ? accent : Catppuccin.surface0,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: isSelected ? accent : Catppuccin.surface1),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: isSelected ? Catppuccin.crust : Catppuccin.text,
+            fontWeight: FontWeight.bold,
+            fontSize: 12,
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _handleExportJson(BuildContext context) async {
     final storage = Provider.of<StorageService>(context, listen: false);
     final settings = Provider.of<SettingsProvider>(context, listen: false);
     final streak = Provider.of<StreakProvider>(context, listen: false);
-
-    final extraSettings = {
-      'desiredRetention': settings.desiredRetention,
-      'qcmGoodAnswerDuration': settings.qcmGoodAnswerDuration,
-    };
+    final stats = Provider.of<StatsProvider>(context, listen: false);
 
     final jsonContent = await storage.exportFullBackupJson(
-      extraSettings: extraSettings,
+      extraSettings: settings.toJson(),
       streakData: streak.toJson(),
+      dailyStatsData: stats.toJson(),
     );
     final dateStr = DateTime.now().toIso8601String().substring(0, 10).replaceAll('-', '');
     final fileName = 'Kawaii_Flashcards_Backup_$dateStr.json';
@@ -102,7 +132,7 @@ class SettingsScreen extends StatelessWidget {
             ),
             const SizedBox(height: 10),
             const Text(
-              'Choisis comment tu souhaites exporter ta sauvegarde intégrale (tous les paquets, toutes les cartes et métriques FSRS).',
+              'Choisis comment tu souhaites exporter ta sauvegarde intégrale v3 (paquets, cartes, FSRS, historique d\'échecs, stats quotidiennes et réglages).',
               style: TextStyle(color: Catppuccin.subtext, fontSize: 13),
             ),
             const SizedBox(height: 20),
@@ -183,26 +213,14 @@ class SettingsScreen extends StatelessWidget {
       final deckProvider = Provider.of<DeckProvider>(context, listen: false);
       final settingsProvider = Provider.of<SettingsProvider>(context, listen: false);
       final streakProvider = Provider.of<StreakProvider>(context, listen: false);
+      final statsProvider = Provider.of<StatsProvider>(context, listen: false);
 
-      // Décodage et restauration
       final stats = await deckProvider.importFullBackup(
         content,
         onStreakImport: (streakData) => streakProvider.importJson(streakData),
+        onSettingsImport: (settingsData) => settingsProvider.importJson(settingsData),
+        onStatsImport: (statsData) => statsProvider.importJson(statsData),
       );
-
-      // Si le JSON contient des réglages, les appliquer
-      try {
-        final parsed = jsonDecode(content) as Map<String, dynamic>;
-        if (parsed.containsKey('settings')) {
-          final s = parsed['settings'] as Map<String, dynamic>;
-          if (s.containsKey('desiredRetention')) {
-            await settingsProvider.setDesiredRetention((s['desiredRetention'] as num).toDouble());
-          }
-          if (s.containsKey('qcmGoodAnswerDuration')) {
-            await settingsProvider.setQcmGoodAnswerDuration((s['qcmGoodAnswerDuration'] as num).toDouble());
-          }
-        }
-      } catch (_) {}
 
       if (context.mounted) {
         showDialog(
@@ -245,14 +263,22 @@ class SettingsScreen extends StatelessWidget {
     final storage = Provider.of<StorageService>(context, listen: false);
     final deckProvider = Provider.of<DeckProvider>(context, listen: false);
     final streakProvider = Provider.of<StreakProvider>(context, listen: false);
+    final settingsProvider = Provider.of<SettingsProvider>(context, listen: false);
+    final statsProvider = Provider.of<StatsProvider>(context, listen: false);
     final messenger = ScaffoldMessenger.of(context);
 
-    final stats = await storage.restoreFromExternalMirror();
+    final stats = await storage.restoreFromExternalMirror(
+      onStreakImport: (s) => streakProvider.importJson(s),
+      onSettingsImport: (s) => settingsProvider.importJson(s),
+      onStatsImport: (s) => statsProvider.importJson(s),
+    );
     if (!context.mounted) return;
 
     if (stats != null && ((stats['decksAdded'] ?? 0) > 0 || (stats['cardsAdded'] ?? 0) > 0 || (stats['cardsUpdated'] ?? 0) > 0)) {
       await deckProvider.loadDecks();
       await streakProvider.init();
+      await settingsProvider.init();
+      await statsProvider.init();
       if (!context.mounted) return;
 
       messenger.showSnackBar(
@@ -279,8 +305,37 @@ class SettingsScreen extends StatelessWidget {
     }
   }
 
+  Widget _buildMirrorStatusRow(String label, bool ok, {String? error}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(
+        children: [
+          Icon(
+            ok ? Icons.check_circle_rounded : Icons.info_outline_rounded,
+            size: 14,
+            color: ok ? Catppuccin.green : Catppuccin.peach,
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              error != null && !ok ? '$label (accès restreint)' : label,
+              style: TextStyle(
+                color: ok ? Catppuccin.text : Catppuccin.subtext,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final storage = Provider.of<StorageService>(context, listen: false);
+    final mirror = storage.mirrorHealth;
+
     return Scaffold(
       appBar: AppBar(
         title: const Text(
@@ -412,10 +467,150 @@ class SettingsScreen extends StatelessWidget {
           ),
           const SizedBox(height: 24),
 
+          // --- LIMITES QUOTIDIENNES ---
+          Consumer<SettingsProvider>(
+            builder: (context, settingsProvider, _) {
+              final newLimit = settingsProvider.dailyNewCardsLimit;
+              final revLimit = settingsProvider.dailyReviewCardsLimit;
+
+              return Container(
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  color: Catppuccin.mantle,
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(color: Catppuccin.surface0, width: 2.5),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Row(
+                      children: [
+                        Text('🎯', style: TextStyle(fontSize: 24)),
+                        SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'Limites Quotidiennes',
+                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Catppuccin.text),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Contrôle le nombre maximum de nouvelles cartes jamais vues et le volume total de révisions proposés chaque jour (0 = illimité).',
+                      style: TextStyle(color: Catppuccin.subtext, fontSize: 13, height: 1.4),
+                    ),
+                    const SizedBox(height: 16),
+
+                    // Nouvelles cartes / jour
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'Nouvelles cartes / jour',
+                          style: TextStyle(color: Catppuccin.text, fontWeight: FontWeight.bold, fontSize: 14),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Catppuccin.sky.withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: Catppuccin.sky, width: 1.5),
+                          ),
+                          child: Text(
+                            newLimit <= 0 ? '∞ Illimité' : '$newLimit / j',
+                            style: const TextStyle(color: Catppuccin.sky, fontWeight: FontWeight.w900, fontSize: 13),
+                          ),
+                        ),
+                      ],
+                    ),
+                    Slider(
+                      value: newLimit.toDouble(),
+                      min: 0,
+                      max: 100,
+                      divisions: 20,
+                      activeColor: Catppuccin.sky,
+                      inactiveColor: Catppuccin.surface0,
+                      onChanged: (val) {
+                        HapticFeedback.selectionClick();
+                        final rounded = (val / 5).round() * 5;
+                        settingsProvider.setDailyNewCardsLimit(rounded);
+                      },
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        _buildQuotaPresetChip(currentValue: newLimit, targetValue: 10, label: '10', accent: Catppuccin.sky, onTap: settingsProvider.setDailyNewCardsLimit),
+                        _buildQuotaPresetChip(currentValue: newLimit, targetValue: 20, label: '20 🎯', accent: Catppuccin.sky, onTap: settingsProvider.setDailyNewCardsLimit),
+                        _buildQuotaPresetChip(currentValue: newLimit, targetValue: 35, label: '35', accent: Catppuccin.sky, onTap: settingsProvider.setDailyNewCardsLimit),
+                        _buildQuotaPresetChip(currentValue: newLimit, targetValue: 50, label: '50', accent: Catppuccin.sky, onTap: settingsProvider.setDailyNewCardsLimit),
+                        _buildQuotaPresetChip(currentValue: newLimit, targetValue: 0, label: '∞', accent: Catppuccin.sky, onTap: settingsProvider.setDailyNewCardsLimit),
+                      ],
+                    ),
+
+                    const SizedBox(height: 18),
+                    const Divider(color: Catppuccin.surface0),
+                    const SizedBox(height: 14),
+
+                    // Révisions totales / jour
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'Révisions totales / jour',
+                          style: TextStyle(color: Catppuccin.text, fontWeight: FontWeight.bold, fontSize: 14),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Catppuccin.blue.withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: Catppuccin.blue, width: 1.5),
+                          ),
+                          child: Text(
+                            revLimit <= 0 ? '∞ Illimité' : '$revLimit / j',
+                            style: const TextStyle(color: Catppuccin.blue, fontWeight: FontWeight.w900, fontSize: 13),
+                          ),
+                        ),
+                      ],
+                    ),
+                    Slider(
+                      value: revLimit.toDouble().clamp(0, 200),
+                      min: 0,
+                      max: 200,
+                      divisions: 40,
+                      activeColor: Catppuccin.blue,
+                      inactiveColor: Catppuccin.surface0,
+                      onChanged: (val) {
+                        HapticFeedback.selectionClick();
+                        final rounded = (val / 5).round() * 5;
+                        settingsProvider.setDailyReviewCardsLimit(rounded);
+                      },
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        _buildQuotaPresetChip(currentValue: revLimit, targetValue: 25, label: '25', accent: Catppuccin.blue, onTap: settingsProvider.setDailyReviewCardsLimit),
+                        _buildQuotaPresetChip(currentValue: revLimit, targetValue: 50, label: '50 🎯', accent: Catppuccin.blue, onTap: settingsProvider.setDailyReviewCardsLimit),
+                        _buildQuotaPresetChip(currentValue: revLimit, targetValue: 100, label: '100', accent: Catppuccin.blue, onTap: settingsProvider.setDailyReviewCardsLimit),
+                        _buildQuotaPresetChip(currentValue: revLimit, targetValue: 150, label: '150', accent: Catppuccin.blue, onTap: settingsProvider.setDailyReviewCardsLimit),
+                        _buildQuotaPresetChip(currentValue: revLimit, targetValue: 0, label: '∞', accent: Catppuccin.blue, onTap: settingsProvider.setDailyReviewCardsLimit),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 24),
+
           // --- MODE COLLES (DURÉE BONNE RÉPONSE) ---
           Consumer<SettingsProvider>(
             builder: (context, settingsProvider, _) {
               final duration = settingsProvider.qcmGoodAnswerDuration;
+              final durationLabel = '${duration.toStringAsFixed(1)}s';
 
               return Container(
                 padding: const EdgeInsets.all(20),
@@ -445,7 +640,7 @@ class SettingsScreen extends StatelessWidget {
                             border: Border.all(color: Catppuccin.peach, width: 2),
                           ),
                           child: Text(
-                            '${duration}s',
+                            durationLabel,
                             style: const TextStyle(
                               color: Catppuccin.peach,
                               fontSize: 16,
@@ -473,7 +668,7 @@ class SettingsScreen extends StatelessWidget {
                         min: 0.5,
                         max: 3.0,
                         divisions: 25,
-                        label: '${duration}s',
+                        label: durationLabel,
                         onChanged: (val) {
                           HapticFeedback.selectionClick();
                           settingsProvider.setQcmGoodAnswerDuration(val);
@@ -498,7 +693,7 @@ class SettingsScreen extends StatelessWidget {
           ),
           const SizedBox(height: 24),
 
-          // --- SAUVEGARDE & RESTAURATION (JSON 📦) ---
+          // --- SAUVEGARDE & RESTAURATION (JSON v3 📦) ---
           Container(
             padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
@@ -515,7 +710,7 @@ class SettingsScreen extends StatelessWidget {
                     SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        'Sauvegarde & Restauration (JSON)',
+                        'Sauvegarde & Migrations (JSON v3)',
                         style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Catppuccin.text),
                       ),
                     ),
@@ -523,7 +718,7 @@ class SettingsScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 12),
                 const Text(
-                  'Exporte ou importe l\'intégralité de tes paquets, cartes, réglages et historique FSRS dans un fichier JSON universel.',
+                  'Exporte ou importe l\'intégralité de tes paquets, cartes, FSRS, historique d\'échecs et stats dans un fichier JSON universel.',
                   style: TextStyle(color: Catppuccin.subtext, fontSize: 13, height: 1.4),
                 ),
                 const SizedBox(height: 20),
@@ -554,16 +749,27 @@ class SettingsScreen extends StatelessWidget {
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(color: Catppuccin.green.withValues(alpha: 0.3)),
                   ),
-                  child: const Row(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('🛡️', style: TextStyle(fontSize: 18)),
-                      SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          'Miroir persistant actif : tes cartes sont aussi sauvegardées dans Download/KawaiiFlashcards/ pour survivre à une désinstallation.',
-                          style: TextStyle(color: Catppuccin.subtext, fontSize: 11.5, height: 1.3),
-                        ),
+                      Row(
+                        children: [
+                          const Text('🛡️', style: TextStyle(fontSize: 16)),
+                          const SizedBox(width: 6),
+                          Text(
+                            'Protection Migrations (Schéma v${mirror.schemaVersion})',
+                            style: const TextStyle(color: Catppuccin.green, fontWeight: FontWeight.w900, fontSize: 12),
+                          ),
+                        ],
                       ),
+                      const SizedBox(height: 6),
+                      _buildMirrorStatusRow('Miroir interne + rotation .prev.json', mirror.internalOk),
+                      _buildMirrorStatusRow(
+                        'Miroir Download/KawaiiFlashcards/',
+                        mirror.downloadOk,
+                        error: mirror.downloadError,
+                      ),
+                      _buildMirrorStatusRow('Miroir stockage externe Android', mirror.externalOk),
                     ],
                   ),
                 ),
@@ -651,19 +857,16 @@ class SettingsScreen extends StatelessWidget {
                 ),
                 SizedBox(height: 12),
                 Text(
-                  'Kawaii Flashcards v1.1.7\n'
-                  '• Édition en direct des cartes en cours de révision (bouton ✏️ & modale)\n'
-                  '• Moteur de répétition espacée FSRS / SM-2 avec rétention paramétrable (70%-98%)\n'
-                  '• Mises à jour sans désinstallation grâce à la signature permanente officielle\n'
-                  '• Miroir externe persistant dans Download/ pour survie garantie post-désinstallation\n'
-                  '• Série quotidienne (streak) avec tolérance bienveillante de 2 jours consécutifs\n'
-                  '• Rappels quotidiens fiabilisés & notifications prédictives FSRS\n'
-                  '• Double persistance Isar NoSQL + Miroir JSON local automatique\n'
-                  '• Sauvegarde & Restauration intégrale JSON avec métriques FSRS\n'
-                  '• Thème Catppuccin Macchiato Sombre\n'
-                  '• Import / Export CSV avec séparateurs sur mesure & téléchargements\n'
-                  '• Mode Colles Arcade vertical avec affichage grand format de la bonne réponse\n'
-                  '• Retours haptiques discrets sur mobile',
+                  'Kawaii Flashcards v1.2.0\n'
+                  '• Migrations Zéro-Perte : compatibilité Isar préservée, Anti-Wipe Shield & Backup v3\n'
+                  '• Swipe 4 directions fluide (→ Je sais, ← À revoir, ↑ Trop facile, ↓ Trop dur) + boutons\n'
+                  '• FlipCard3D sans spoiler au changement de carte & re-retournement illimité\n'
+                  '• Inversion à la volée (Normal / Inversé / Aléatoire) sans duplication CSV\n'
+                  '• Limites quotidiennes paramétrables (20 nouvelles / 50 révisions par défaut) & Skip demain\n'
+                  '• Mode Time Attack (2 min • +10s par bonne réponse) connecté au FSRS\n'
+                  '• Duel Boss final RPG sur les 3 cartes les plus ratées de la semaine\n'
+                  '• Onglet Stats 📊 avec heatmap d\'activité style GitHub\n'
+                  '• Édition à la volée unifiée en Révision, QCM et Détail paquet',
                   style: TextStyle(color: Catppuccin.subtext, fontSize: 13, height: 1.5),
                 ),
               ],

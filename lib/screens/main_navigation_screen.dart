@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/deck_provider.dart';
 import '../providers/settings_provider.dart';
+import '../providers/stats_provider.dart';
 import '../providers/streak_provider.dart';
 import '../services/notification_service.dart';
 import '../services/storage_service.dart';
@@ -9,6 +10,7 @@ import '../theme/catppuccin.dart';
 import 'dashboard_screen.dart';
 import 'deck_manager_screen.dart';
 import 'settings_screen.dart';
+import 'stats_screen.dart';
 
 class MainNavigationScreen extends StatefulWidget {
   final int initialIndex;
@@ -26,41 +28,47 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
   late final List<Widget> _screens = const [
     _KeepAlivePage(child: DashboardScreen()),
     _KeepAlivePage(child: DeckManagerScreen()),
+    _KeepAlivePage(child: StatsScreen()),
     _KeepAlivePage(child: SettingsScreen()),
   ];
 
   @override
   void initState() {
     super.initState();
-    _currentIndex = widget.initialIndex;
+    _currentIndex = widget.initialIndex.clamp(0, 3);
     _pageController = PageController(initialPage: _currentIndex);
     WidgetsBinding.instance.addObserver(this);
-    // Demander proactivement les permissions de notification
     NotificationService().requestPermissions();
 
-    // Charger les paquets et actualiser la streak au démarrage
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
       final deckProvider = Provider.of<DeckProvider>(context, listen: false);
       final streakProvider = Provider.of<StreakProvider>(context, listen: false);
+      final settingsProvider = Provider.of<SettingsProvider>(context, listen: false);
+      final statsProvider = Provider.of<StatsProvider>(context, listen: false);
       final storage = Provider.of<StorageService>(context, listen: false);
 
-      deckProvider.loadDecks();
+      await deckProvider.loadDecks();
       streakProvider.checkStreakStatus();
 
       if (storage.didAutoRestoreFromMirror && mounted) {
         storage.didAutoRestoreFromMirror = false;
+        await settingsProvider.init();
+        await streakProvider.init();
+        await statsProvider.init();
+        if (!mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
+          SnackBar(
             backgroundColor: Catppuccin.mantle,
-            duration: Duration(seconds: 4),
+            duration: const Duration(seconds: 4),
             content: Row(
               children: [
-                Icon(Icons.cloud_done_rounded, color: Catppuccin.green),
-                SizedBox(width: 10),
+                const Icon(Icons.cloud_done_rounded, color: Catppuccin.green),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Text(
-                    '✨ Données et progression restaurées automatiquement depuis le miroir JSON !',
-                    style: TextStyle(color: Catppuccin.green, fontWeight: FontWeight.bold, fontSize: 13),
+                    '✨ Sauvegarde restaurée automatiquement (${storage.autoRestoredDeckCount} paquets, ${storage.autoRestoredCardCount} cartes) !',
+                    style: const TextStyle(color: Catppuccin.green, fontWeight: FontWeight.bold, fontSize: 13),
                   ),
                 ),
               ],
@@ -81,15 +89,15 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      // Re-vérifier l'état de la streak au retour au premier plan
       Provider.of<StreakProvider>(context, listen: false).checkStreakStatus();
     } else if (state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
-      // Lorsque l'application passe en arrière-plan, programmer les notifications de streak et FSRS
       final provider = Provider.of<DeckProvider>(context, listen: false);
       final settingsProvider = Provider.of<SettingsProvider>(context, listen: false);
       final streakProvider = Provider.of<StreakProvider>(context, listen: false);
+      final storage = Provider.of<StorageService>(context, listen: false);
       final activeCards = provider.getActiveCardsPool();
 
+      storage.flushMirrorBackup();
       NotificationService().scheduleOnAppPause(
         allCards: activeCards,
         desiredRetention: settingsProvider.desiredRetention,
@@ -115,6 +123,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
           border: Border(top: BorderSide(color: Catppuccin.surface0, width: 2)),
         ),
         child: BottomNavigationBar(
+          type: BottomNavigationBarType.fixed,
           currentIndex: _currentIndex,
           backgroundColor: Catppuccin.crust,
           selectedItemColor: Catppuccin.sky,
@@ -137,6 +146,10 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
             BottomNavigationBarItem(
               icon: Icon(Icons.style),
               label: 'Mes Paquets',
+            ),
+            BottomNavigationBarItem(
+              icon: Icon(Icons.bar_chart_rounded),
+              label: 'Stats',
             ),
             BottomNavigationBarItem(
               icon: Icon(Icons.settings),

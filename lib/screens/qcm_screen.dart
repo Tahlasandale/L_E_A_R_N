@@ -3,22 +3,28 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../models/flashcard.dart';
+import '../models/review_item.dart';
 import '../providers/deck_provider.dart';
 import '../providers/review_provider.dart';
 import '../providers/settings_provider.dart';
+import '../providers/stats_provider.dart';
 import '../providers/streak_provider.dart';
+import '../services/fsrs_service.dart';
 import '../services/storage_service.dart';
 import '../theme/catppuccin.dart';
 import '../widgets/adaptive_text.dart';
+import '../widgets/edit_card_modal.dart';
 import '../widgets/kawaii_button.dart';
 
 class QcmScreen extends StatefulWidget {
   final List<Flashcard> poolCards;
+  final List<ReviewItem>? sessionItems;
   final bool isIntensiveMinutes;
 
   const QcmScreen({
     super.key,
     required this.poolCards,
+    this.sessionItems,
     required this.isIntensiveMinutes,
   });
 
@@ -37,8 +43,8 @@ class _QcmScreenState extends State<QcmScreen> {
   Timer? _phase1Timer;
   Timer? _phase2Timer;
   VoidCallback? _pendingRateCallback;
+  VoidCallback? _pendingDisposePersist;
 
-  // Suivi du score pour l'écran de fin
   int _correctCount = 0;
   int _totalAnswered = 0;
 
@@ -54,8 +60,10 @@ class _QcmScreenState extends State<QcmScreen> {
   void dispose() {
     _phase1Timer?.cancel();
     _phase2Timer?.cancel();
-    _pendingRateCallback?.call();
+    // En démontage de widget, persister sans appeler notifyListeners() sur le provider
+    _pendingDisposePersist?.call();
     _pendingRateCallback = null;
+    _pendingDisposePersist = null;
     super.dispose();
   }
 
@@ -63,22 +71,28 @@ class _QcmScreenState extends State<QcmScreen> {
     _phase1Timer?.cancel();
     _phase2Timer?.cancel();
     final reviewProvider = Provider.of<ReviewProvider>(context, listen: false);
-    final card = reviewProvider.currentCard;
+    final item = reviewProvider.currentItem;
 
-    if (card != null) {
-      final choices = reviewProvider.generateQcmChoices(
-        currentCard: card,
+    if (item != null) {
+      final choices = reviewProvider.generateQcmChoicesForItem(
+        item: item,
         allPoolCards: widget.poolCards,
       );
       setState(() {
         _currentChoices = choices;
-        _correctAnswer = card.back.trim();
+        _correctAnswer = item.displayBack.trim();
         _selectedAnswer = null;
         _isAnswered = false;
         _showBigCorrectAnswer = false;
         _zoomedChoice = null;
       });
     }
+  }
+
+  void _flushPendingRating() {
+    _pendingRateCallback?.call();
+    _pendingRateCallback = null;
+    _pendingDisposePersist = null;
   }
 
   void _handleAnswer(String answer) {
@@ -89,8 +103,12 @@ class _QcmScreenState extends State<QcmScreen> {
     final storage = Provider.of<StorageService>(context, listen: false);
     final settingsProvider = Provider.of<SettingsProvider>(context, listen: false);
     final streakProvider = Provider.of<StreakProvider>(context, listen: false);
-    final card = reviewProvider.currentCard;
-    if (card == null) return;
+    StatsProvider? statsProvider;
+    try {
+      statsProvider = Provider.of<StatsProvider>(context, listen: false);
+    } catch (_) {}
+    final item = reviewProvider.currentItem;
+    if (item == null) return;
 
     final isCorrect = answer.trim() == _correctAnswer;
     setState(() {
@@ -100,17 +118,46 @@ class _QcmScreenState extends State<QcmScreen> {
       if (isCorrect) _correctCount++;
     });
 
-    // Enregistrer l'action de notation pour l'exécuter à la fin de la transition
     final rating = isCorrect ? 4 : 1;
     final desiredRetention = settingsProvider.desiredRetention;
+    final card = item.card;
+    final wasNewCard = card.reps == 0;
+    final useIntensive = widget.sessionItems != null
+        ? (item.deckMode.index == 0)
+        : widget.isIntensiveMinutes;
+
     _pendingRateCallback = () {
       reviewProvider.rateCurrentCard(
         rating: rating,
-        isIntensiveMinutes: widget.isIntensiveMinutes,
+        isIntensiveMinutes: useIntensive,
         desiredRetention: desiredRetention,
         storage: storage,
         streakProvider: streakProvider,
+        statsProvider: statsProvider,
       );
+    };
+
+    // Sauvegarde sécurisée si le widget est démonté pendant la transition (sans notifyListeners)
+    _pendingDisposePersist = () {
+      final now = DateTime.now();
+      final res = FsrsService.calculateNextReview(
+        reps: card.reps,
+        interval: card.interval,
+        ease: card.ease,
+        rating: rating,
+        isIntensiveMinutes: useIntensive,
+        desiredRetention: desiredRetention,
+        referenceTime: now,
+      );
+      card.reps = res.reps;
+      card.interval = res.interval;
+      card.ease = res.ease;
+      card.dueDate = res.dueDate;
+      card.lastReviewed = now;
+      if (rating == 1) card.recordFail(now: now);
+      storage.saveCard(card);
+      streakProvider.recordReview(nowOverride: now);
+      statsProvider?.recordReview(rating: rating, wasNewCard: wasNewCard, nowOverride: now);
     };
 
     // Phase 1 : Affichage immédiat du feedback vert/rouge sur les boutons (450ms)
@@ -126,9 +173,7 @@ class _QcmScreenState extends State<QcmScreen> {
       _phase2Timer?.cancel();
       _phase2Timer = Timer(Duration(milliseconds: durationMs), () {
         if (!mounted) return;
-        // Appliquer la notation maintenant : la carte avance et notifie la nouvelle carte
-        _pendingRateCallback?.call();
-        _pendingRateCallback = null;
+        _flushPendingRating();
 
         if (!reviewProvider.isSessionFinished) {
           _loadChoicesForCurrentCard();
@@ -145,7 +190,9 @@ class _QcmScreenState extends State<QcmScreen> {
     _phase1Timer?.cancel();
     _phase2Timer?.cancel();
     _pendingRateCallback = null;
+    _pendingDisposePersist = null;
     final reviewProvider = Provider.of<ReviewProvider>(context, listen: false);
+    final settingsProvider = Provider.of<SettingsProvider>(context, listen: false);
     setState(() {
       _correctCount = 0;
       _totalAnswered = 0;
@@ -154,7 +201,19 @@ class _QcmScreenState extends State<QcmScreen> {
       _showBigCorrectAnswer = false;
       _zoomedChoice = null;
     });
-    reviewProvider.initSession(cards: widget.poolCards);
+    if (widget.sessionItems != null && widget.sessionItems!.isNotEmpty) {
+      reviewProvider.initSession(
+        items: widget.sessionItems,
+        isRandomOrder: reviewProvider.isRandomOrder,
+        directionMode: settingsProvider.cardDirectionMode,
+      );
+    } else {
+      reviewProvider.initSession(
+        cards: widget.poolCards,
+        isRandomOrder: reviewProvider.isRandomOrder,
+        directionMode: settingsProvider.cardDirectionMode,
+      );
+    }
     _loadChoicesForCurrentCard();
   }
 
@@ -164,8 +223,7 @@ class _QcmScreenState extends State<QcmScreen> {
     HapticFeedback.lightImpact();
     _phase1Timer?.cancel();
     _phase2Timer?.cancel();
-    _pendingRateCallback?.call();
-    _pendingRateCallback = null;
+    _flushPendingRating();
     reviewProvider.previousCard();
     _loadChoicesForCurrentCard();
   }
@@ -176,10 +234,76 @@ class _QcmScreenState extends State<QcmScreen> {
     HapticFeedback.lightImpact();
     _phase1Timer?.cancel();
     _phase2Timer?.cancel();
-    _pendingRateCallback?.call();
-    _pendingRateCallback = null;
+    _flushPendingRating();
     reviewProvider.nextCard();
     _loadChoicesForCurrentCard();
+  }
+
+  Future<void> _skipToTomorrow() async {
+    HapticFeedback.lightImpact();
+    _phase1Timer?.cancel();
+    _phase2Timer?.cancel();
+    _pendingRateCallback = null;
+    _pendingDisposePersist = null;
+
+    final reviewProvider = Provider.of<ReviewProvider>(context, listen: false);
+    final storage = Provider.of<StorageService>(context, listen: false);
+    await reviewProvider.skipCurrentCardToTomorrow(storage: storage);
+
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        backgroundColor: Catppuccin.mantle,
+        duration: Duration(milliseconds: 1100),
+        content: Text(
+          '⏰ Carte reportée à demain (FSRS inchangé) !',
+          style: TextStyle(color: Catppuccin.lavender, fontWeight: FontWeight.bold),
+        ),
+      ),
+    );
+    if (!reviewProvider.isSessionFinished) {
+      _loadChoicesForCurrentCard();
+    } else {
+      setState(() {});
+    }
+  }
+
+  Future<void> _openEditModal() async {
+    final reviewProvider = Provider.of<ReviewProvider>(context, listen: false);
+    final item = reviewProvider.currentItem;
+    if (item == null) return;
+
+    final storage = Provider.of<StorageService>(context, listen: false);
+    final deckProvider = Provider.of<DeckProvider>(context, listen: false);
+
+    final saved = await EditCardModal.show(
+      context,
+      initialFront: item.card.front,
+      initialBack: item.card.back,
+      isReversedDisplay: item.isReversed,
+      onSave: (newFront, newBack) async {
+        await reviewProvider.updateCurrentCard(
+          front: newFront,
+          back: newBack,
+          storage: storage,
+          deckProvider: deckProvider,
+        );
+      },
+    );
+
+    if (saved == true && mounted) {
+      _loadChoicesForCurrentCard();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: Catppuccin.mantle,
+          duration: Duration(milliseconds: 1100),
+          content: Text(
+            '✏️ Carte modifiée et choix mis à jour !',
+            style: TextStyle(color: Catppuccin.sky, fontWeight: FontWeight.bold),
+          ),
+        ),
+      );
+    }
   }
 
   void _confirmDeleteCard() {
@@ -246,8 +370,8 @@ class _QcmScreenState extends State<QcmScreen> {
               HapticFeedback.mediumImpact();
               _phase1Timer?.cancel();
               _phase2Timer?.cancel();
-              _pendingRateCallback?.call();
               _pendingRateCallback = null;
+              _pendingDisposePersist = null;
 
               final storage = Provider.of<StorageService>(context, listen: false);
               final deckProvider = Provider.of<DeckProvider>(context, listen: false);
@@ -276,237 +400,365 @@ class _QcmScreenState extends State<QcmScreen> {
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final reviewProvider = Provider.of<ReviewProvider>(context);
-    final card = reviewProvider.currentCard;
-
-    // --- ÉCRAN DE FIN INTÉGRÉ ---
-    if (card == null || reviewProvider.isSessionFinished) {
-      return _buildCompletionScreen(context, reviewProvider);
-    }
-
-    return Scaffold(
-      appBar: AppBar(
-        title: Row(
+  Widget _buildQuickActionChip({
+    required IconData icon,
+    required String label,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: color.withValues(alpha: 0.45), width: 1.5),
+        ),
+        child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            IconButton(
-              icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 16),
-              color: reviewProvider.canGoPrevious ? Catppuccin.sky : Catppuccin.surface1,
-              tooltip: 'Question précédente',
-              onPressed: reviewProvider.canGoPrevious ? _goToPreviousCard : null,
-            ),
+            Icon(icon, size: 14, color: color),
+            const SizedBox(width: 5),
             Text(
-              '${reviewProvider.progressNumber} / ${reviewProvider.totalInSession}',
-              style: const TextStyle(
-                color: Catppuccin.sky,
-                fontWeight: FontWeight.bold,
-                fontSize: 16,
-              ),
-            ),
-            IconButton(
-              icon: const Icon(Icons.arrow_forward_ios_rounded, size: 16),
-              color: reviewProvider.canGoNext ? Catppuccin.sky : Catppuccin.surface1,
-              tooltip: 'Question suivante',
-              onPressed: reviewProvider.canGoNext ? _goToNextCard : null,
+              label,
+              style: TextStyle(color: color, fontWeight: FontWeight.w800, fontSize: 11.5),
             ),
           ],
         ),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.delete_outline_rounded, color: Catppuccin.red),
-            tooltip: 'Supprimer cette carte',
-            onPressed: _confirmDeleteCard,
-          ),
-          IconButton(
-            icon: Icon(
-              Icons.shuffle_rounded,
-              color: reviewProvider.isRandomOrder ? Catppuccin.mauve : Catppuccin.overlay,
-            ),
-            tooltip: reviewProvider.isRandomOrder ? 'Ordre aléatoire actif' : 'Activer l\'ordre aléatoire',
-            onPressed: () {
-              HapticFeedback.lightImpact();
-              reviewProvider.toggleRandomOrder();
-              _loadChoicesForCurrentCard();
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  backgroundColor: Catppuccin.mantle,
-                  duration: const Duration(milliseconds: 900),
-                  content: Text(
-                    reviewProvider.isRandomOrder
-                        ? '🔀 Mode Aléatoire ACTIVÉ !'
-                        : '⏱️ Tri FSRS rétabli !',
-                    style: TextStyle(
-                      color: reviewProvider.isRandomOrder ? Catppuccin.mauve : Catppuccin.sky,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
-          const Padding(
-            padding: EdgeInsets.only(right: 10.0, left: 4.0),
-            child: Center(
-              child: Text(
-                "(ง'̀-'́)ง",
-                style: TextStyle(
-                  color: Catppuccin.blue,
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ),
-          ),
-        ],
       ),
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(18.0),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reviewProvider = Provider.of<ReviewProvider>(context);
+    final settingsProvider = Provider.of<SettingsProvider>(context);
+    final item = reviewProvider.currentItem;
+
+    if (item == null || reviewProvider.isSessionFinished) {
+      return PopScope(
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) {
+            Provider.of<DeckProvider>(context, listen: false).loadDecks();
+          }
+        },
+        child: _buildCompletionScreen(context, reviewProvider),
+      );
+    }
+
+    final dirMode = reviewProvider.directionMode;
+
+    return PopScope(
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) {
+          Provider.of<DeckProvider>(context, listen: false).loadDecks();
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              // --- QUESTION BOX AVEC ANIMATION DE TRANSITION ---
-              Expanded(
-                flex: 4,
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 300),
-                  transitionBuilder: (child, animation) {
-                    return SlideTransition(
-                      position: Tween<Offset>(
-                        begin: const Offset(0.08, 0.0),
-                        end: Offset.zero,
-                      ).animate(CurvedAnimation(parent: animation, curve: Curves.easeOutCubic)),
-                      child: FadeTransition(opacity: animation, child: child),
-                    );
-                  },
-                  child: Container(
-                    key: ValueKey('question_${card.id}'),
-                    padding: const EdgeInsets.all(22),
-                    decoration: BoxDecoration(
-                      color: Catppuccin.mantle,
-                      borderRadius: BorderRadius.circular(28),
-                      border: Border.all(color: Catppuccin.blue, width: 4),
-                      boxShadow: const [
-                        BoxShadow(
-                          color: Color(0x33000000),
-                          offset: Offset(0, 8),
-                          blurRadius: 15,
-                        ),
-                      ],
-                    ),
-                    child: Center(
-                      child: SingleChildScrollView(
-                        physics: const BouncingScrollPhysics(),
-                        child: AdaptiveText(
-                          card.front,
-                          maxFontSize: 26,
-                          minFontSize: 16,
-                          maxLines: 8, // Permet les retours à la ligne amples et défilement pour questions longues
-                          fontWeight: FontWeight.w900,
-                          color: Catppuccin.text,
-                        ),
-                      ),
-                    ),
-                  ),
+              IconButton(
+                icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 16),
+                color: reviewProvider.canGoPrevious ? Catppuccin.sky : Catppuccin.surface1,
+                tooltip: 'Question précédente',
+                onPressed: reviewProvider.canGoPrevious ? _goToPreviousCard : null,
+              ),
+              Text(
+                '${reviewProvider.progressNumber} / ${reviewProvider.totalInSession}',
+                style: const TextStyle(
+                  color: Catppuccin.sky,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 16,
                 ),
               ),
-              const SizedBox(height: 20),
-
-              // --- ZONE DES RÉPONSES AVEC GESTION DU ZOOM LONG-PRESS ---
-              Expanded(
-                flex: 5,
-                child: Stack(
-                  children: [
-                    // Bascule fluide entre les 4 lignes de choix et la grande bonne réponse
-                    AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 300),
-                      transitionBuilder: (child, animation) {
-                        return SlideTransition(
-                          position: Tween<Offset>(
-                            begin: const Offset(0.08, 0.0),
-                            end: Offset.zero,
-                          ).animate(CurvedAnimation(parent: animation, curve: Curves.easeOutCubic)),
-                          child: FadeTransition(opacity: animation, child: child),
-                        );
-                      },
-                      child: _showBigCorrectAnswer
-                          ? _buildBigCorrectAnswerBox()
-                          : _buildChoicesColumn(card.id),
-                    ),
-
-                    // Overlay de Zoom au maintien long
-                    if (_zoomedChoice != null)
-                      Positioned.fill(
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 150),
-                          padding: const EdgeInsets.all(20),
-                          decoration: BoxDecoration(
-                            color: Catppuccin.mantle,
-                            borderRadius: BorderRadius.circular(24),
-                            border: Border.all(color: Catppuccin.mauve, width: 4.5),
-                            boxShadow: const [
-                              BoxShadow(
-                                color: Color(0x66000000),
-                                offset: Offset(0, 8),
-                                blurRadius: 20,
-                              ),
-                            ],
-                          ),
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              const Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(Icons.zoom_in, color: Catppuccin.mauve, size: 20),
-                                  SizedBox(width: 8),
-                                  Text(
-                                    'Aperçu agrandi',
-                                    style: TextStyle(
-                                      color: Catppuccin.mauve,
-                                      fontWeight: FontWeight.bold,
-                                      fontSize: 13,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 12),
-                              Expanded(
-                                child: Center(
-                                  child: AdaptiveText(
-                                    _zoomedChoice!,
-                                    maxFontSize: 28,
-                                    minFontSize: 16,
-                                    maxLines: 5,
-                                    fontWeight: FontWeight.w900,
-                                    color: Catppuccin.text,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-                              const Text(
-                                'Relâche pour revenir à la liste 👆',
-                                style: TextStyle(color: Catppuccin.overlay, fontSize: 11),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
+              IconButton(
+                icon: const Icon(Icons.arrow_forward_ios_rounded, size: 16),
+                color: reviewProvider.canGoNext ? Catppuccin.sky : Catppuccin.surface1,
+                tooltip: 'Question suivante',
+                onPressed: reviewProvider.canGoNext ? _goToNextCard : null,
               ),
             ],
+          ),
+          actions: [
+            TextButton.icon(
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              onPressed: () async {
+                HapticFeedback.lightImpact();
+                final next = reviewProvider.cycleDirectionMode();
+                await settingsProvider.setCardDirectionMode(next);
+                if (!mounted) return;
+                _loadChoicesForCurrentCard();
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    backgroundColor: Catppuccin.mantle,
+                    duration: const Duration(milliseconds: 900),
+                    content: Text(
+                      '${next.emoji} Sens : ${next.label}',
+                      style: const TextStyle(color: Catppuccin.lavender, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                );
+              },
+              icon: Text(dirMode.emoji, style: const TextStyle(fontSize: 15)),
+              label: Text(
+                dirMode.shortLabel,
+                style: TextStyle(
+                  color: dirMode == CardDirectionMode.normal ? Catppuccin.overlay : Catppuccin.lavender,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 12,
+                ),
+              ),
+            ),
+            IconButton(
+              icon: Icon(
+                Icons.shuffle_rounded,
+                color: reviewProvider.isRandomOrder ? Catppuccin.mauve : Catppuccin.overlay,
+              ),
+              tooltip: reviewProvider.isRandomOrder ? 'Ordre aléatoire actif' : 'Activer l\'ordre aléatoire',
+              onPressed: () {
+                HapticFeedback.lightImpact();
+                reviewProvider.toggleRandomOrder();
+                _loadChoicesForCurrentCard();
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    backgroundColor: Catppuccin.mantle,
+                    duration: const Duration(milliseconds: 900),
+                    content: Text(
+                      reviewProvider.isRandomOrder
+                          ? '🔀 Mode Aléatoire ACTIVÉ !'
+                          : '⏱️ Tri FSRS rétabli !',
+                      style: TextStyle(
+                        color: reviewProvider.isRandomOrder ? Catppuccin.mauve : Catppuccin.sky,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+            const Padding(
+              padding: EdgeInsets.only(right: 10.0, left: 2.0),
+              child: Center(
+                child: Text(
+                  "(ง'̀-'́)ง",
+                  style: TextStyle(
+                    color: Catppuccin.blue,
+                    fontSize: 15,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        body: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18.0, 10.0, 18.0, 18.0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // --- FINE BARRE D'ACTIONS RAPIDES ---
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    _buildQuickActionChip(
+                      icon: Icons.next_plan_outlined,
+                      label: 'Demain',
+                      color: Catppuccin.lavender,
+                      onTap: _skipToTomorrow,
+                    ),
+                    const SizedBox(width: 8),
+                    _buildQuickActionChip(
+                      icon: Icons.edit_outlined,
+                      label: 'Modifier',
+                      color: Catppuccin.sky,
+                      onTap: _openEditModal,
+                    ),
+                    const SizedBox(width: 8),
+                    _buildQuickActionChip(
+                      icon: Icons.delete_outline_rounded,
+                      label: 'Supprimer',
+                      color: Catppuccin.red,
+                      onTap: _confirmDeleteCard,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+
+                // --- QUESTION BOX AVEC ANIMATION DE TRANSITION ---
+                Expanded(
+                  flex: 4,
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 300),
+                    transitionBuilder: (child, animation) {
+                      return SlideTransition(
+                        position: Tween<Offset>(
+                          begin: const Offset(0.08, 0.0),
+                          end: Offset.zero,
+                        ).animate(CurvedAnimation(parent: animation, curve: Curves.easeOutCubic)),
+                        child: FadeTransition(opacity: animation, child: child),
+                      );
+                    },
+                    child: Container(
+                      key: ValueKey('question_${item.instanceKey}_${item.isReversed}'),
+                      padding: const EdgeInsets.all(22),
+                      decoration: BoxDecoration(
+                        color: Catppuccin.mantle,
+                        borderRadius: BorderRadius.circular(28),
+                        border: Border.all(
+                          color: item.isReversed ? Catppuccin.mauve : Catppuccin.blue,
+                          width: 4,
+                        ),
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Color(0x33000000),
+                            offset: Offset(0, 8),
+                            blurRadius: 15,
+                          ),
+                        ],
+                      ),
+                      child: Column(
+                        children: [
+                          if (item.isReversed)
+                            Container(
+                              margin: const EdgeInsets.only(bottom: 8),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: Catppuccin.mauve.withValues(alpha: 0.15),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: const Text(
+                                'VERSO 🔄',
+                                style: TextStyle(
+                                  color: Catppuccin.mauve,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            ),
+                          Expanded(
+                            child: Center(
+                              child: SingleChildScrollView(
+                                physics: const BouncingScrollPhysics(),
+                                child: AdaptiveText(
+                                  item.displayFront,
+                                  maxFontSize: 26,
+                                  minFontSize: 16,
+                                  maxLines: 8,
+                                  fontWeight: FontWeight.w900,
+                                  color: Catppuccin.text,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                // --- ZONE DES RÉPONSES AVEC GESTION DU ZOOM LONG-PRESS ---
+                Expanded(
+                  flex: 5,
+                  child: Stack(
+                    children: [
+                      AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 300),
+                        transitionBuilder: (child, animation) {
+                          return SlideTransition(
+                            position: Tween<Offset>(
+                              begin: const Offset(0.08, 0.0),
+                              end: Offset.zero,
+                            ).animate(CurvedAnimation(parent: animation, curve: Curves.easeOutCubic)),
+                            child: FadeTransition(opacity: animation, child: child),
+                          );
+                        },
+                        child: _showBigCorrectAnswer
+                            ? _buildBigCorrectAnswerBox()
+                            : _buildChoicesColumn('${item.instanceKey}_${item.isReversed}'),
+                      ),
+
+                      if (_zoomedChoice != null)
+                        Positioned.fill(
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 150),
+                            padding: const EdgeInsets.all(20),
+                            decoration: BoxDecoration(
+                              color: Catppuccin.mantle,
+                              borderRadius: BorderRadius.circular(24),
+                              border: Border.all(color: Catppuccin.mauve, width: 4.5),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Color(0x66000000),
+                                  offset: Offset(0, 8),
+                                  blurRadius: 20,
+                                ),
+                              ],
+                            ),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                const Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(Icons.zoom_in, color: Catppuccin.mauve, size: 20),
+                                    SizedBox(width: 8),
+                                    Text(
+                                      'Aperçu agrandi',
+                                      style: TextStyle(
+                                        color: Catppuccin.mauve,
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 12),
+                                Expanded(
+                                  child: Center(
+                                    child: AdaptiveText(
+                                      _zoomedChoice!,
+                                      maxFontSize: 28,
+                                      minFontSize: 16,
+                                      maxLines: 5,
+                                      fontWeight: FontWeight.w900,
+                                      color: Catppuccin.text,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                const Text(
+                                  'Relâche pour revenir à la liste 👆',
+                                  style: TextStyle(color: Catppuccin.overlay, fontSize: 11),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
 
-  Widget _buildChoicesColumn(int cardId) {
+  Widget _buildChoicesColumn(String keyId) {
     return Column(
-      key: ValueKey('choices_$cardId'),
+      key: ValueKey('choices_$keyId'),
       children: [
         for (int i = 0; i < _currentChoices.length; i++) ...[
           if (i > 0) const SizedBox(height: 10),
@@ -638,7 +890,6 @@ class _QcmScreenState extends State<QcmScreen> {
     );
   }
 
-  /// Écran de fin de session Colles intégré (sans AlertDialog)
   Widget _buildCompletionScreen(BuildContext context, ReviewProvider reviewProvider) {
     final int scorePercent = _totalAnswered > 0
         ? ((_correctCount / _totalAnswered) * 100).round()
@@ -679,8 +930,6 @@ class _QcmScreenState extends State<QcmScreen> {
                 style: TextStyle(fontSize: 48, color: Catppuccin.green, fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 24),
-
-              // Carte de récapitulation du score
               Container(
                 width: double.infinity,
                 padding: const EdgeInsets.all(24),
@@ -737,10 +986,7 @@ class _QcmScreenState extends State<QcmScreen> {
                   ],
                 ),
               ),
-
               const SizedBox(height: 36),
-
-              // Boutons d'action
               KawaiiButton.secondary(
                 height: 52,
                 onPressed: _restartColle,

@@ -4,21 +4,35 @@ import 'package:flutter/services.dart';
 import '../theme/catppuccin.dart';
 
 class FlipCard3D extends StatefulWidget {
+  final Object? cardKey;
   final String frontText;
   final String backText;
   final bool isFlipped;
   final VoidCallback onFlip;
   final VoidCallback? onSwipeLeft;
   final VoidCallback? onSwipeRight;
+  final String frontTag;
+  final String backTag;
+  final Color frontAccent;
+  final Color backAccent;
+  final Color? borderOverride;
+  final String? hintText;
 
   const FlipCard3D({
     super.key,
+    this.cardKey,
     required this.frontText,
     required this.backText,
     required this.isFlipped,
     required this.onFlip,
     this.onSwipeLeft,
     this.onSwipeRight,
+    this.frontTag = 'QUESTION',
+    this.backTag = 'RÉPONSE',
+    this.frontAccent = Catppuccin.sky,
+    this.backAccent = Catppuccin.blue,
+    this.borderOverride,
+    this.hintText,
   });
 
   @override
@@ -36,6 +50,7 @@ class _FlipCard3DState extends State<FlipCard3D>
     _controller = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 400),
+      value: widget.isFlipped ? 1.0 : 0.0,
     );
     _animation = Tween<double>(begin: 0.0, end: 1.0).animate(
       CurvedAnimation(parent: _controller, curve: Curves.easeInOutCubic),
@@ -45,6 +60,13 @@ class _FlipCard3DState extends State<FlipCard3D>
   @override
   void didUpdateWidget(covariant FlipCard3D oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // Changement de carte : reset INSTANTANÉ sans transition pour éviter tout spoiler du verso !
+    if (widget.cardKey != oldWidget.cardKey) {
+      _controller.stop();
+      _controller.value = widget.isFlipped ? 1.0 : 0.0;
+      return;
+    }
+
     if (widget.isFlipped && !_controller.isCompleted) {
       _controller.forward();
     } else if (!widget.isFlipped && _controller.value > 0) {
@@ -59,28 +81,26 @@ class _FlipCard3DState extends State<FlipCard3D>
   }
 
   void _triggerFlip() {
-    if (!widget.isFlipped) {
-      HapticFeedback.lightImpact();
-      widget.onFlip();
-    }
+    HapticFeedback.lightImpact();
+    widget.onFlip();
   }
 
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
       onTap: _triggerFlip,
-      onHorizontalDragEnd: (details) {
-        final deltaX = details.velocity.pixelsPerSecond.dx;
-        if (deltaX < -300) {
-          // Swipe gauche
-          HapticFeedback.lightImpact();
-          widget.onSwipeLeft?.call();
-        } else if (deltaX > 300) {
-          // Swipe droite
-          HapticFeedback.lightImpact();
-          widget.onSwipeRight?.call();
-        }
-      },
+      onHorizontalDragEnd: (widget.onSwipeLeft == null && widget.onSwipeRight == null)
+          ? null
+          : (details) {
+              final deltaX = details.velocity.pixelsPerSecond.dx;
+              if (deltaX < -300 && widget.onSwipeLeft != null) {
+                HapticFeedback.lightImpact();
+                widget.onSwipeLeft!();
+              } else if (deltaX > 300 && widget.onSwipeRight != null) {
+                HapticFeedback.lightImpact();
+                widget.onSwipeRight!();
+              }
+            },
       child: AnimatedBuilder(
         animation: _animation,
         builder: (context, child) {
@@ -90,24 +110,24 @@ class _FlipCard3DState extends State<FlipCard3D>
           return Transform(
             alignment: Alignment.center,
             transform: Matrix4.identity()
-              ..setEntry(3, 2, 0.001) // Effet de perspective 3D
+              ..setEntry(3, 2, 0.001)
               ..rotateY(angle),
             child: isBack
                 ? Transform(
                     alignment: Alignment.center,
-                    transform: Matrix4.identity()..rotateY(pi), // Mirroir pour le texte du dos
+                    transform: Matrix4.identity()..rotateY(pi),
                     child: _buildCardFace(
-                      tag: 'RÉPONSE',
-                      tagColor: Catppuccin.blue,
+                      tag: widget.backTag,
+                      tagColor: widget.backAccent,
                       content: widget.backText,
-                      borderColor: Catppuccin.blue,
+                      borderColor: widget.borderOverride ?? widget.backAccent,
                     ),
                   )
                 : _buildCardFace(
-                    tag: 'QUESTION',
-                    tagColor: Catppuccin.sky,
+                    tag: widget.frontTag,
+                    tagColor: widget.frontAccent,
                     content: widget.frontText,
-                    borderColor: Catppuccin.sky,
+                    borderColor: widget.borderOverride ?? widget.frontAccent,
                   ),
           );
         },
@@ -165,7 +185,7 @@ class _FlipCard3DState extends State<FlipCard3D>
               ),
             ),
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 20),
           Expanded(
             child: Center(
               child: SingleChildScrollView(
@@ -187,16 +207,15 @@ class _FlipCard3DState extends State<FlipCard3D>
               ),
             ),
           ),
-          const SizedBox(height: 16),
-          if (!widget.isFlipped)
-            const Text(
-              'Appuie sur la carte pour retourner 👆',
-              style: TextStyle(
-                color: Catppuccin.overlay,
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-              ),
+          const SizedBox(height: 12),
+          Text(
+            widget.hintText ?? 'Tap pour retourner 🔄',
+            style: const TextStyle(
+              color: Catppuccin.overlay,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
             ),
+          ),
         ],
       ),
     );

@@ -5,6 +5,7 @@ import '../models/deck.dart';
 import '../models/flashcard.dart';
 import '../providers/deck_provider.dart';
 import '../theme/catppuccin.dart';
+import '../widgets/edit_card_modal.dart';
 import '../widgets/kawaii_button.dart';
 import 'csv_io_modal.dart';
 
@@ -98,62 +99,16 @@ class _DeckDetailScreenState extends State<DeckDetailScreen> {
   }
 
   void _showEditCardDialog(Flashcard card) {
-    final frontController = TextEditingController(text: card.front);
-    final backController = TextEditingController(text: card.back);
-
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: Catppuccin.mantle,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
-        title: const Text('Modifier la Carte ✏️', style: TextStyle(color: Catppuccin.blue, fontWeight: FontWeight.bold)),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: frontController,
-              maxLines: 1,
-              style: const TextStyle(color: Catppuccin.text),
-              decoration: const InputDecoration(
-                labelText: 'Question',
-                labelStyle: TextStyle(color: Catppuccin.overlay),
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: backController,
-              maxLines: 1,
-              style: const TextStyle(color: Catppuccin.text),
-              decoration: const InputDecoration(
-                labelText: 'Réponse',
-                labelStyle: TextStyle(color: Catppuccin.overlay),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Annuler', style: TextStyle(color: Catppuccin.overlay)),
-          ),
-          KawaiiButton(
-            height: 42,
-            width: 120,
-            onPressed: () async {
-              final front = frontController.text.trim();
-              final back = backController.text.trim();
-              if (front.isNotEmpty && back.isNotEmpty) {
-                card.front = front;
-                card.back = back;
-                final provider = Provider.of<DeckProvider>(context, listen: false);
-                await provider.updateCard(card);
-                if (ctx.mounted) Navigator.pop(ctx);
-              }
-            },
-            child: const Text('Enregistrer'),
-          ),
-        ],
-      ),
+    EditCardModal.show(
+      context,
+      initialFront: card.front,
+      initialBack: card.back,
+      onSave: (front, back) async {
+        card.front = front;
+        card.back = back;
+        final provider = Provider.of<DeckProvider>(context, listen: false);
+        await provider.updateCard(card);
+      },
     );
   }
 

@@ -165,7 +165,7 @@ class ReviewProvider with ChangeNotifier {
     List<ReviewItem>? items,
     bool isRandomOrder = false,
     CardDirectionMode directionMode = CardDirectionMode.normal,
-    FsrsMode defaultMode = FsrsMode.intensiveMinutes,
+    FsrsMode defaultMode = FsrsMode.longTermDays,
   }) {
     _isBossMode = false;
     _bossInitialCount = 0;
@@ -281,11 +281,11 @@ class ReviewProvider with ChangeNotifier {
     notifyListeners();
   }
 
-  /// Note la carte courante et applique l'algorithme FSRS
+  /// Note la carte courante et applique l'algorithme FSRS-4.5 en jours
   FsrsResult? rateCurrentCard({
     required int rating,
-    bool? isIntensiveMinutes,
     double desiredRetention = 0.90,
+    int maxIntervalDays = 365,
     StorageService? storage,
     StreakProvider? streakProvider,
     StatsProvider? statsProvider,
@@ -296,22 +296,27 @@ class ReviewProvider with ChangeNotifier {
     final card = item.card;
     final ref = now ?? DateTime.now();
     final wasNewCard = card.reps == 0;
-    final useIntensive =
-        isIntensiveMinutes ?? (item.deckMode == FsrsMode.intensiveMinutes);
 
     final result = FsrsService.calculateNextReview(
       reps: card.reps,
       interval: card.interval,
       ease: card.ease,
+      stability: card.hasFsrsState ? card.stability : null,
+      difficulty: card.hasFsrsState ? card.difficulty : null,
+      lapses: card.lapses,
+      lastReviewed: card.lastReviewed,
       rating: rating,
-      isIntensiveMinutes: useIntensive,
       desiredRetention: desiredRetention,
+      maxIntervalDays: maxIntervalDays,
       referenceTime: ref,
     );
 
     card.reps = result.reps;
     card.interval = result.interval;
     card.ease = result.ease;
+    card.stability = result.stability;
+    card.difficulty = result.difficulty;
+    card.lapses = result.lapses;
     card.dueDate = result.dueDate;
     card.lastReviewed = ref;
 
@@ -339,10 +344,11 @@ class ReviewProvider with ChangeNotifier {
     return result;
   }
 
-  /// Note une carte pendant le Boss Duel en maintenant une cohérence stricte avec FSRS
+  /// Note une carte pendant le Boss Duel en maintenant une cohérence stricte avec FSRS-4.5
   FsrsResult? rateBossCard({
     required int rating,
     double desiredRetention = 0.90,
+    int maxIntervalDays = 365,
     StorageService? storage,
     StreakProvider? streakProvider,
     StatsProvider? statsProvider,
@@ -352,7 +358,6 @@ class ReviewProvider with ChangeNotifier {
     if (item == null) return null;
     final card = item.card;
     final ref = now ?? DateTime.now();
-    final useIntensive = item.deckMode == FsrsMode.intensiveMinutes;
 
     FsrsResult result;
 
@@ -362,14 +367,21 @@ class ReviewProvider with ChangeNotifier {
         reps: card.reps,
         interval: card.interval,
         ease: card.ease,
+        stability: card.hasFsrsState ? card.stability : null,
+        difficulty: card.hasFsrsState ? card.difficulty : null,
+        lapses: card.lapses,
+        lastReviewed: card.lastReviewed,
         rating: 1,
-        isIntensiveMinutes: useIntensive,
         desiredRetention: desiredRetention,
+        maxIntervalDays: maxIntervalDays,
         referenceTime: ref,
       );
       card.reps = result.reps;
       card.interval = result.interval;
       card.ease = result.ease;
+      card.stability = result.stability;
+      card.difficulty = result.difficulty;
+      card.lapses = result.lapses;
       card.dueDate = result.dueDate;
       card.lastReviewed = ref;
       card.recordFail(now: ref);
@@ -379,31 +391,46 @@ class ReviewProvider with ChangeNotifier {
         ),
       );
     } else {
-      final isCardDue = card.dueDate.isBefore(ref) || card.dueDate.isAtSameMomentAs(ref);
+      final today = DateTime(ref.year, ref.month, ref.day);
+      final dueDay = DateTime(card.dueDate.year, card.dueDate.month, card.dueDate.day);
+      final isCardDue = !dueDay.isAfter(today);
       if (isCardDue) {
         result = FsrsService.calculateNextReview(
           reps: card.reps,
           interval: card.interval,
           ease: card.ease,
+          stability: card.hasFsrsState ? card.stability : null,
+          difficulty: card.hasFsrsState ? card.difficulty : null,
+          lapses: card.lapses,
+          lastReviewed: card.lastReviewed,
           rating: rating,
-          isIntensiveMinutes: useIntensive,
           desiredRetention: desiredRetention,
+          maxIntervalDays: maxIntervalDays,
           referenceTime: ref,
         );
         card.reps = result.reps;
         card.interval = result.interval;
         card.ease = result.ease;
+        card.stability = result.stability;
+        card.difficulty = result.difficulty;
+        card.lapses = result.lapses;
         card.dueDate = result.dueDate;
         card.lastReviewed = ref;
       } else {
         // Carte déjà révisée plus tôt aujourd'hui : micro-consolidation sans double-inflation d'intervalle
         final double easeDelta = rating == 4 ? 0.05 : (rating == 3 ? 0.02 : 0.0);
         card.ease = double.parse((card.ease + easeDelta).clamp(1.3, 3.0).toStringAsFixed(2));
+        if (card.hasFsrsState && rating >= 3) {
+          card.difficulty = (card.difficulty - (rating == 4 ? 0.15 : 0.05)).clamp(1.0, 10.0);
+        }
         card.lastReviewed = ref;
         result = FsrsResult(
           reps: card.reps,
           interval: card.interval,
           ease: card.ease,
+          stability: card.stability,
+          difficulty: card.difficulty,
+          lapses: card.lapses,
           dueDate: card.dueDate,
         );
       }
@@ -472,7 +499,7 @@ class ReviewProvider with ChangeNotifier {
         : ReviewItem(
             card: currentCard,
             isReversed: false,
-            deckMode: FsrsMode.intensiveMinutes,
+            deckMode: FsrsMode.longTermDays,
             instanceKey: '${currentCard.id}_qcm',
           );
     return generateQcmChoicesForItem(
@@ -485,7 +512,8 @@ class ReviewProvider with ChangeNotifier {
   /// Gère la réponse au QCM
   bool handleQcmAnswer({
     required String selectedAnswer,
-    required bool isIntensiveMinutes,
+    double desiredRetention = 0.90,
+    int maxIntervalDays = 365,
     StorageService? storage,
   }) {
     final item = currentItem;
@@ -496,7 +524,8 @@ class ReviewProvider with ChangeNotifier {
 
     rateCurrentCard(
       rating: rating,
-      isIntensiveMinutes: isIntensiveMinutes,
+      desiredRetention: desiredRetention,
+      maxIntervalDays: maxIntervalDays,
       storage: storage,
     );
 

@@ -5,7 +5,6 @@ import '../models/deck.dart';
 import '../models/flashcard.dart';
 import '../models/review_item.dart';
 import '../services/csv_service.dart';
-import '../services/fsrs_service.dart';
 import '../services/storage_service.dart';
 
 class DeckProvider with ChangeNotifier {
@@ -75,29 +74,8 @@ class DeckProvider with ChangeNotifier {
     await loadDecks();
   }
 
-  /// Bascule rapidement le mode d'un paquet (Colles <-> Long Terme) avec transposition FSRS intelligente
-  Future<void> switchDeckMode(Deck deck, FsrsMode newMode) async {
-    if (deck.mode == newMode) return;
-    final toLongTerm = newMode == FsrsMode.longTermDays;
-
-    final cardsList = await _storage.getCardsForDeck(deck.id);
-    for (final card in cardsList) {
-      FsrsService.transposeCardMode(
-        card: card,
-        toLongTermDays: toLongTerm,
-      );
-    }
-
-    deck.mode = newMode;
-    await _storage.updateDeck(deck);
-    if (cardsList.isNotEmpty) {
-      await _storage.saveCards(cardsList);
-    }
-    await loadDecks();
-  }
-
-  /// Crée un nouveau paquet
-  Future<Deck> createDeck(String name, {FsrsMode mode = FsrsMode.intensiveMinutes}) async {
+  /// Crée un nouveau paquet (FSRS en jours uniquement)
+  Future<Deck> createDeck(String name, {FsrsMode mode = FsrsMode.longTermDays}) async {
     final deck = await _storage.createDeck(name, mode: mode);
     await loadDecks();
     if (deck.isActive) {
@@ -179,6 +157,30 @@ class DeckProvider with ChangeNotifier {
   Future<void> updateCard(Flashcard card) async {
     card.front = card.front.replaceAll(RegExp(r'[\r\n]+'), ' ').trim();
     card.back = card.back.replaceAll(RegExp(r'[\r\n]+'), ' ').trim();
+    await _storage.saveCard(card);
+    await loadDecks();
+  }
+
+  /// Reporte la prochaine révision d'une carte à demain (minuit)
+  Future<void> skipCardToTomorrow(Flashcard card, {DateTime? now}) async {
+    final ref = now ?? DateTime.now();
+    card.dueDate = DateTime(ref.year, ref.month, ref.day + 1);
+    await _storage.saveCard(card);
+    await loadDecks();
+  }
+
+  /// Réinitialise toutes les statistiques FSRS d'une carte à zéro
+  Future<void> resetCardFsrs(Flashcard card, {DateTime? now}) async {
+    final ref = now ?? DateTime.now();
+    card.reps = 0;
+    card.interval = 0.0;
+    card.ease = 2.5;
+    card.stability = 0.0;
+    card.difficulty = 5.0;
+    card.lapses = 0;
+    card.failTimestamps = [];
+    card.lastReviewed = null;
+    card.dueDate = DateTime(ref.year, ref.month, ref.day);
     await _storage.saveCard(card);
     await loadDecks();
   }
@@ -329,7 +331,7 @@ class DeckProvider with ChangeNotifier {
         return d.mode;
       }
     }
-    return FsrsMode.intensiveMinutes;
+    return FsrsMode.longTermDays;
   }
 
   /// Construit des `ReviewItem` en appliquant le mode de direction et le `FsrsMode` propre à chaque paquet.
@@ -391,15 +393,5 @@ class DeckProvider with ChangeNotifier {
       }
     }
     return cards;
-  }
-
-  /// Détermine si la sélection courante est en mode Colles (minutes)
-  bool get isSelectedModeIntensive {
-    for (var d in _decks) {
-      if (_selectedDeckIds.contains(d.id) && d.mode == FsrsMode.intensiveMinutes) {
-        return true;
-      }
-    }
-    return false;
   }
 }

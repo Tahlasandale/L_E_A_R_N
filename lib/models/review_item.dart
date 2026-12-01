@@ -79,7 +79,7 @@ class ReviewItem {
   const ReviewItem({
     required this.card,
     required this.isReversed,
-    required this.deckMode,
+    this.deckMode = FsrsMode.longTermDays,
     required this.instanceKey,
   });
 

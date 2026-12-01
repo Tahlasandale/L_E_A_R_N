@@ -1,172 +1,367 @@
 import 'dart:math';
 import '../models/flashcard.dart';
 
-/// Résultat du calcul de prochaine révision FSRS
 class FsrsResult {
   final int reps;
-  final double interval;
-  final double ease;
+  final double interval; // strictement en jours (0 = révision le jour même)
+  final double ease; // maintenu synchronisé pour rétrocompatibilité Isar
+  final double stability; // en jours (FSRS S)
+  final double difficulty; // 1.0 .. 10.0 (FSRS D)
+  final int lapses;
   final DateTime dueDate;
 
   const FsrsResult({
     required this.reps,
     required this.interval,
     required this.ease,
+    required this.stability,
+    required this.difficulty,
+    required this.lapses,
     required this.dueDate,
   });
 }
 
-/// Service de calcul de répétition espacée FSRS / SM-2
+class FsrsState {
+  final double stability;
+  final double difficulty;
+  final int lapses;
+
+  const FsrsState({
+    required this.stability,
+    required this.difficulty,
+    required this.lapses,
+  });
+}
+
+/// Implémentation FSRS-4.5 en jours uniquement (aucune logique en minutes/heures).
 class FsrsService {
-  /// Calcule la prochaine révision pour une carte donnée
-  /// Rating:
-  /// 1 = Again (À revoir)
-  /// 2 = Hard (Difficile)
-  /// 3 = Good (Bien)
-  /// 4 = Easy (Facile)
+  static const double _factor = 19.0 / 81.0;
+  static const double _decay = -0.5;
+
+  /// Poids standards FSRS-4.5 (17 paramètres)
+  static const List<double> defaultWeights = [
+    0.40255, // w0: S0(Again)
+    1.18385, // w1: S0(Hard)
+    3.173,   // w2: S0(Good)
+    15.69105,// w3: S0(Easy)
+    7.1949,  // w4: D0 base
+    0.5345,  // w5: D0 grade slope
+    1.4604,  // w6: D delta per grade
+    0.0046,  // w7: D mean reversion
+    1.54575, // w8: recall S exp
+    0.1192,  // w9: recall S power
+    1.01925, // w10: recall R gain
+    1.9395,  // w11: forget S base
+    0.11,    // w12: forget D power
+    0.29605, // w13: forget S power
+    2.2698,  // w14: forget R gain
+    0.2315,  // w15: Hard penalty
+    2.9898,  // w16: Easy bonus
+  ];
+
+  static DateTime _midnight(DateTime dt) => DateTime(dt.year, dt.month, dt.day);
+
+  /// Probabilité de mémorisation R(t, S) selon la courbe d'oubli FSRS-4.5.
+  static double retrievability({
+    required double elapsedDays,
+    required double stability,
+  }) {
+    if (stability <= 0.0) return 0.0;
+    if (elapsedDays <= 0.0) return 1.0;
+    return pow(1.0 + _factor * (elapsedDays / stability), _decay)
+        .toDouble()
+        .clamp(0.0, 1.0);
+  }
+
+  /// Convertit une stabilité S (en jours) en intervalle entier en jours pour `desiredRetention`.
+  static int nextIntervalDays({
+    required double stability,
+    double desiredRetention = 0.90,
+    int maxIntervalDays = 365,
+  }) {
+    final r = desiredRetention.clamp(0.70, 0.99);
+    final maxDays = max(1, maxIntervalDays);
+    final raw = (stability / _factor) * (pow(r, 1.0 / _decay) - 1.0);
+    return raw.round().clamp(1, maxDays);
+  }
+
+  static double initialStability(int grade) {
+    final idx = grade.clamp(1, 4) - 1;
+    return defaultWeights[idx];
+  }
+
+  static double initialDifficulty(int grade) {
+    final g = grade.clamp(1, 4);
+    final d = defaultWeights[4] - exp(defaultWeights[5] * (g - 1)) + 1.0;
+    return d.clamp(1.0, 10.0);
+  }
+
+  static double nextDifficulty(double oldDifficulty, int grade) {
+    final g = grade.clamp(1, 4);
+    final delta = -defaultWeights[6] * (g - 3);
+    final candidate = oldDifficulty + delta;
+    final d0Easy = initialDifficulty(4);
+    final meanReverted =
+        defaultWeights[7] * d0Easy + (1.0 - defaultWeights[7]) * candidate;
+    return meanReverted.clamp(1.0, 10.0);
+  }
+
+  static double nextRecallStability({
+    required double difficulty,
+    required double stability,
+    required double retrievabilityValue,
+    required int grade,
+  }) {
+    final hardPenalty = grade == 2 ? defaultWeights[15] : 1.0;
+    final easyBonus = grade == 4 ? defaultWeights[16] : 1.0;
+    final growth = exp(defaultWeights[8]) *
+        (11.0 - difficulty) *
+        pow(max(0.1, stability), -defaultWeights[9]) *
+        (exp(defaultWeights[10] * (1.0 - retrievabilityValue)) - 1.0) *
+        hardPenalty *
+        easyBonus;
+    return max(0.1, stability * (1.0 + growth));
+  }
+
+  static double nextForgetStability({
+    required double difficulty,
+    required double stability,
+    required double retrievabilityValue,
+  }) {
+    final sSafe = max(0.1, stability);
+    final sf = defaultWeights[11] *
+        pow(difficulty.clamp(1.0, 10.0), -defaultWeights[12]) *
+        (pow(sSafe + 1.0, defaultWeights[13]) - 1.0) *
+        exp(defaultWeights[14] * (1.0 - retrievabilityValue));
+    return sf.clamp(0.1, sSafe);
+  }
+
+  /// Convertit un ancien `ease` SM-2 (1.3..3.0) vers la difficulté FSRS (1.0..10.0).
+  static double easeToDifficulty(double ease) {
+    final clamped = ease.clamp(1.3, 3.0);
+    return (3.0 - clamped) / (3.0 - 1.3) * 8.0 + 1.5;
+  }
+
+  /// Maintient `ease` synchronisé à partir de `difficulty` FSRS (pour compatibilité Isar).
+  static double difficultyToEase(double difficulty) {
+    final d = difficulty.clamp(1.0, 10.0);
+    return (3.0 - ((d - 1.5) / 8.0) * 1.7).clamp(1.3, 3.0);
+  }
+
+  /// Calcule la prochaine révision FSRS-4.5 en jours uniquement.
+  /// Ratings : 1 = À revoir, 2 = Trop dur, 3 = Je sais, 4 = Trop facile.
   static FsrsResult calculateNextReview({
     required int reps,
     required double interval,
     required double ease,
     required int rating,
-    required bool isIntensiveMinutes,
+    double? stability,
+    double? difficulty,
+    int lapses = 0,
+    DateTime? lastReviewed,
     double desiredRetention = 0.90,
+    int maxIntervalDays = 365,
     DateTime? referenceTime,
   }) {
+    final g = rating.clamp(1, 4);
     final now = referenceTime ?? DateTime.now();
-    int newReps = reps + 1;
-    double newEase = ease;
-    double newInterval = interval;
+    final today = _midnight(now);
+    final maxDays = max(1, maxIntervalDays);
+    final safeRetention = desiredRetention.clamp(0.70, 0.99);
 
-    // Multiplicateur FSRS basé sur le taux de rétention souhaité (baseline 90%)
-    final clampedR = desiredRetention.clamp(0.70, 0.98);
-    final double retentionFactor = log(clampedR) / log(0.90);
+    late double nextS;
+    late double nextD;
+    int nextLapses = lapses;
+    late double nextInterval;
+    late DateTime nextDueDate;
 
-    if (isIntensiveMinutes) {
-      // --- MODE COLLES (Minutes) ---
-      if (rating == 1) {
-        newInterval = 1.0;
-        newEase = max(1.3, ease - 0.2);
-      } else if (rating == 2) {
-        newInterval = interval == 0.0 ? 5.0 : interval * 1.2;
-        newEase = max(1.3, ease - 0.15);
-      } else if (rating == 3) {
-        newInterval = interval == 0.0 ? 10.0 : (interval * ease);
-      } else if (rating == 4) {
-        newInterval = interval == 0.0 ? 15.0 : (interval * ease * 1.3);
-        newEase = ease + 0.15;
-      }
-
-      if (rating > 1) {
-        newInterval = max(1.0, newInterval * retentionFactor);
-      }
-
-      // Arrondir l'intervalle et la facilité
-      newInterval = double.parse(newInterval.toStringAsFixed(1));
-      newEase = double.parse(newEase.toStringAsFixed(2));
-
-      final dueDate = now.add(Duration(
-        seconds: (newInterval * 60).round(),
-      ));
-
-      return FsrsResult(
-        reps: newReps,
-        interval: newInterval,
-        ease: newEase,
-        dueDate: dueDate,
-      );
-    } else {
-      // --- MODE LONG TERME (Jours) ---
-      if (rating == 1) {
-        newInterval = 1.0;
-        newEase = max(1.3, ease - 0.2);
-      } else if (rating == 2) {
-        newInterval = interval == 0.0 ? 1.0 : interval * 1.2;
-        newEase = max(1.3, ease - 0.15);
-      } else if (rating == 3) {
-        if (interval == 0.0) {
-          newInterval = 1.0;
-        } else if (interval == 1.0) {
-          newInterval = 3.0;
-        } else {
-          newInterval = interval * ease;
-        }
-      } else if (rating == 4) {
-        newInterval = interval == 0.0 ? 4.0 : (interval * ease * 1.3);
-        newEase = ease + 0.15;
-      }
-
-      if (rating > 1) {
-        newInterval = max(1.0, newInterval * retentionFactor);
-      }
-
-      newInterval = double.parse(newInterval.toStringAsFixed(1));
-      newEase = double.parse(newEase.toStringAsFixed(2));
-
-      final dueDate = now.add(Duration(
-        seconds: (newInterval * 86400).round(),
-      ));
-
-      return FsrsResult(
-        reps: newReps,
-        interval: newInterval,
-        ease: newEase,
-        dueDate: dueDate,
-      );
-    }
-  }
-
-  /// Calcule le seuil critique de cartes en attente avant notification
-  /// Tient compte du taux de rétention cible : plus le taux est élevé, plus le seuil est réactif
-  static int calculateCriticalThreshold(int totalCards, {double desiredRetention = 0.90}) {
-    if (totalCards <= 0) return 0;
-    final clampedR = desiredRetention.clamp(0.70, 0.98);
-    final tolerance = (1.0 - clampedR) * 2;
-    return max(3, (totalCards * tolerance).round());
-  }
-
-  /// Trouve la date exacte à laquelle le seuil critique de cartes dues sera franchi
-  static DateTime? findCriticalDueDate({
-    required List<DateTime> dueDates,
-    required int totalCards,
-    double desiredRetention = 0.90,
-  }) {
-    final threshold = calculateCriticalThreshold(totalCards, desiredRetention: desiredRetention);
-    if (threshold == 0 || dueDates.length < threshold) return null;
-
-    final sortedDates = List<DateTime>.from(dueDates)..sort();
-    // Le seuil est atteint à la date de la [threshold - 1]-ième carte due
-    return sortedDates[threshold - 1];
-  }
-
-  /// Transpose intelligemment les métriques FSRS d'une carte lors d'un changement de mode de paquet.
-  /// - Colles (Minutes) -> Long Terme (Jours) :
-  ///   Si la carte est nouvelle ou peu révisée (< 5 min), interval = 0, dueDate = now.
-  ///   Si elle est consolidée en session intensive (reps >= 2), elle démarre à 1 ou 2 jours.
-  ///   La facilité (ease) acquise est rigoureusement conservée.
-  /// - Long Terme (Jours) -> Colles (Minutes) :
-  ///   Pour un bachotage immédiat, l'intervalle est réinitialisé à 0 et dueDate = now,
-  ///   afin que toutes les cartes soient immédiatement révisables, tout en conservant
-  ///   la facilité acquise (ease) pour que les bonnes réponses grimpent vite.
-  static void transposeCardMode({
-    required Flashcard card,
-    required bool toLongTermDays,
-    DateTime? referenceTime,
-  }) {
-    final now = referenceTime ?? DateTime.now();
-
-    if (toLongTermDays) {
-      if (card.reps == 0 || card.interval < 5.0) {
-        card.interval = 0.0;
-        card.dueDate = now;
+    if (reps == 0 && (stability == null || stability <= 0.0)) {
+      // Première révision absolue de la carte
+      nextS = initialStability(g);
+      nextD = initialDifficulty(g);
+      if (g == 1) {
+        nextLapses += 1;
+        nextInterval = 0.0;
+        nextDueDate = today;
       } else {
-        final double days = card.reps >= 3 ? min(3.0, (card.reps / 2).roundToDouble()) : 1.0;
-        card.interval = days;
-        card.dueDate = now.add(Duration(days: days.round()));
+        final days = nextIntervalDays(
+          stability: nextS,
+          desiredRetention: safeRetention,
+          maxIntervalDays: maxDays,
+        );
+        nextInterval = days.toDouble();
+        nextDueDate = DateTime(today.year, today.month, today.day + days);
       }
     } else {
-      card.interval = 0.0;
-      card.dueDate = now;
+      // Révision d'une carte existante (hydratation si legacy sans stability)
+      final currentS = (stability != null && stability > 0.0)
+          ? stability
+          : max(0.5, interval);
+      final currentD = (difficulty != null && difficulty >= 1.0 && difficulty <= 10.0 && (stability != null && stability > 0.0))
+          ? difficulty
+          : easeToDifficulty(ease);
+
+      final lastDay = lastReviewed != null ? _midnight(lastReviewed) : null;
+      final elapsedDays = lastDay != null
+          ? max(0, today.difference(lastDay).inDays).toDouble()
+          : max(1.0, interval);
+
+      final r = retrievability(elapsedDays: elapsedDays, stability: currentS);
+      nextD = nextDifficulty(currentD, g);
+
+      if (g == 1) {
+        nextLapses += 1;
+        nextS = nextForgetStability(
+          difficulty: nextD,
+          stability: currentS,
+          retrievabilityValue: r,
+        );
+        nextInterval = 0.0;
+        nextDueDate = today;
+      } else {
+        if (elapsedDays == 0) {
+          // Révision dans la même journée (ex: ré-essai après "À revoir")
+          if (g == 2) {
+            nextS = max(0.4, currentS * 0.95);
+          } else if (g == 3) {
+            nextS = max(0.8, currentS * 1.15);
+          } else {
+            nextS = max(1.5, currentS * 1.65);
+          }
+        } else {
+          nextS = nextRecallStability(
+            difficulty: nextD,
+            stability: currentS,
+            retrievabilityValue: r,
+            grade: g,
+          );
+        }
+
+        final days = nextIntervalDays(
+          stability: nextS,
+          desiredRetention: safeRetention,
+          maxIntervalDays: maxDays,
+        );
+        nextInterval = days.toDouble();
+        nextDueDate = DateTime(today.year, today.month, today.day + days);
+      }
     }
+
+    return FsrsResult(
+      reps: reps + 1,
+      interval: nextInterval,
+      ease: difficultyToEase(nextD),
+      stability: nextS,
+      difficulty: nextD,
+      lapses: nextLapses,
+      dueDate: nextDueDate,
+    );
+  }
+
+  /// Calcule les aperçus en jours pour les 4 notes (1..4) d'une carte donnée.
+  static Map<int, int> previewIntervals(
+    Flashcard card, {
+    double desiredRetention = 0.90,
+    int maxIntervalDays = 365,
+    DateTime? referenceTime,
+  }) {
+    final now = referenceTime ?? DateTime.now();
+    final map = <int, int>{};
+    for (int g = 1; g <= 4; g++) {
+      final res = calculateNextReview(
+        reps: card.reps,
+        interval: card.interval,
+        ease: card.ease,
+        stability: card.hasFsrsState ? card.stability : null,
+        difficulty: card.hasFsrsState ? card.difficulty : null,
+        lapses: card.lapses,
+        lastReviewed: card.lastReviewed,
+        rating: g,
+        desiredRetention: desiredRetention,
+        maxIntervalDays: maxIntervalDays,
+        referenceTime: now,
+      );
+      map[g] = res.interval.round();
+    }
+    return map;
+  }
+
+  /// Hydrate les métriques FSRS (S, D, lapses) sur une carte Long Terme existante
+  /// sans modifier son intervalle ni sa `dueDate`.
+  static FsrsState initializeFsrsFromLegacyLongTerm(Flashcard card) {
+    if (card.reps == 0 && card.interval <= 0.0) {
+      card.stability = 0.0;
+      card.difficulty = 5.0;
+      card.lapses = card.failTimestamps.length;
+    } else {
+      card.stability = card.stability > 0.0 ? card.stability : max(0.5, card.interval);
+      card.difficulty = easeToDifficulty(card.ease);
+      card.lapses = max(card.lapses, card.failTimestamps.length);
+    }
+    return FsrsState(
+      stability: card.stability,
+      difficulty: card.difficulty,
+      lapses: card.lapses,
+    );
+  }
+
+  /// Convertit proprement une carte qui était dans un paquet "Mode Colles (minutes)"
+  /// vers le mode FSRS en jours uniquement, sans perdre son avancement.
+  static void migrateLegacyMinutesCard(
+    Flashcard card, {
+    DateTime? referenceTime,
+  }) {
+    final now = referenceTime ?? DateTime.now();
+    if (card.reps == 0) {
+      card.interval = 0.0;
+      card.stability = 0.0;
+      card.difficulty = 5.0;
+      card.dueDate = _midnight(now);
+      return;
+    }
+
+    // Ancien intervalle stocké en minutes -> conversion en jours (min 1 jour si déjà revue)
+    final double convertedDays = (card.interval / 1440.0).round().clamp(1, 365).toDouble();
+    card.interval = convertedDays;
+    card.stability = max(0.5, convertedDays);
+    card.difficulty = easeToDifficulty(card.ease);
+    card.lapses = max(card.lapses, card.failTimestamps.length);
+    card.dueDate = _midnight(card.dueDate);
+  }
+
+  /// Rétention instantanée estimée d'une carte à `referenceTime`.
+  static double cardRetrievability(Flashcard card, {DateTime? referenceTime}) {
+    if (card.reps == 0) return 0.0;
+    final s = card.stability > 0.0 ? card.stability : max(0.5, card.interval);
+    final now = referenceTime ?? DateTime.now();
+    final today = _midnight(now);
+    final last = card.lastReviewed != null ? _midnight(card.lastReviewed!) : today;
+    final elapsed = max(0, today.difference(last).inDays).toDouble();
+    return retrievability(elapsedDays: elapsed, stability: s);
+  }
+
+  /// Seuil critique pour déclencher une notification : max(2, 20% du deck arrondi).
+  static int calculateCriticalThreshold(int totalCards) {
+    if (totalCards <= 0) return 2;
+    final dynamicThreshold = (totalCards * 0.20).ceil();
+    return max(2, dynamicThreshold);
+  }
+
+  /// Trouve le premier jour calendaire où le nombre cumulé de cartes à réviser
+  /// atteint le seuil critique (utilisé par le système de notifications).
+  static DateTime? findCriticalDueDate(List<Flashcard> cards, {DateTime? now}) {
+    if (cards.isEmpty) return null;
+    final threshold = calculateCriticalThreshold(cards.length);
+    if (cards.length < threshold) return null;
+
+    final ref = now ?? DateTime.now();
+    final today = _midnight(ref);
+
+    final sorted = List<Flashcard>.from(cards)
+      ..sort((a, b) => a.dueDate.compareTo(b.dueDate));
+
+    final triggerCard = sorted[threshold - 1];
+    final triggerDay = _midnight(triggerCard.dueDate);
+    return triggerDay.isBefore(today) ? today : triggerDay;
   }
 }

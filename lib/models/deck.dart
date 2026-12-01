@@ -16,7 +16,7 @@ class Deck {
   late String name;
 
   @enumerated
-  late FsrsMode mode = FsrsMode.intensiveMinutes;
+  late FsrsMode mode = FsrsMode.longTermDays;
 
   bool isActive = true;
 

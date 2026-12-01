@@ -6,6 +6,21 @@ import 'package:path_provider/path_provider.dart';
 import '../models/daily_stats.dart';
 import '../models/deck.dart';
 import '../models/flashcard.dart';
+import 'fsrs_service.dart';
+
+class _PersistedCardStats {
+  List<int> failTimestamps;
+  double? stability;
+  double? difficulty;
+  int? lapses;
+
+  _PersistedCardStats({
+    List<int>? failTimestamps,
+    this.stability,
+    this.difficulty,
+    this.lapses,
+  }) : failTimestamps = failTimestamps ?? [];
+}
 
 class MirrorHealthStatus {
   final bool internalOk;
@@ -61,7 +76,7 @@ class _BackupCandidate {
 }
 
 class StorageService {
-  static const int currentSchemaVersion = 3;
+  static const int currentSchemaVersion = 4;
   static const String _downloadMirrorDir = '/storage/emulated/0/Download/KawaiiFlashcards';
 
   Isar? _isar;
@@ -73,13 +88,16 @@ class StorageService {
   int autoRestoredDeckCount = 0;
   int autoRestoredCardCount = 0;
 
-  // Sidecar mémoire pour les échecs de cartes (clé: "<deckNameLower>::<frontTrim>")
-  final Map<String, List<int>> _cardFailStats = {};
+  // Sidecar mémoire pour échecs + état FSRS (clé: "<deckNameLower>::<frontTrim>")
+  final Map<String, _PersistedCardStats> _cardStatsSidecar = {};
 
   // Queue d'écriture sérialisée et coalescente pour éviter toute race condition sur .tmp
   Future<void>? _mirrorInFlight;
   bool _hasQueuedMirrorWrite = false;
   bool _queuedAllowEmptyOverwrite = false;
+
+  Future<void>? _cardStatsSaveInFlight;
+  bool _hasQueuedCardStatsSave = false;
 
   MirrorHealthStatus _mirrorHealth = const MirrorHealthStatus();
   MirrorHealthStatus get mirrorHealth => _mirrorHealth;
@@ -106,7 +124,15 @@ class StorageService {
   Future<void> restoreBestMirrorForTest(String path) =>
       _checkAndAutoRestoreMirror(path);
 
-  /// Initialise l'instance Isar avec garde pré-migration, sécurité de verrou et miroir JSON v3
+  @visibleForTesting
+  Future<void> migrateLegacyMinutesDecksForTest() =>
+      _migrateLegacyMinutesDecksToDays();
+
+  @visibleForTesting
+  Future<void> loadCardStatsForTest(String path) =>
+      _loadCardStatsSidecar(path);
+
+  /// Initialise l'instance Isar avec garde pré-migration, sécurité de verrou et miroir JSON v4
   Future<void> init({String? customPath}) async {
     if (kIsWeb) {
       return;
@@ -132,6 +158,7 @@ class StorageService {
     if (Isar.instanceNames.contains('default')) {
       _isar = Isar.getInstance('default');
       await _checkAndAutoRestoreMirror(path);
+      await _migrateLegacyMinutesDecksToDays();
       return;
     }
 
@@ -174,6 +201,7 @@ class StorageService {
 
     // Auto-restauration multi-sources si la base est vide
     await _checkAndAutoRestoreMirror(path);
+    await _migrateLegacyMinutesDecksToDays();
     await _writeSchemaVersion(path, currentSchemaVersion);
   }
 
@@ -486,7 +514,7 @@ class StorageService {
     }
   }
 
-  // --- Sidecar atomique pour `failTimestamps` des cartes ---
+  // --- Sidecar atomique pour `failTimestamps` + état FSRS (S, D, lapses) des cartes ---
 
   static String _cardStatsKey(String deckName, String front) =>
       '${deckName.trim().toLowerCase()}::${front.trim()}';
@@ -499,13 +527,29 @@ class StorageService {
       if (content.trim().isEmpty) return;
       final parsed = jsonDecode(content);
       if (parsed is Map) {
-        _cardFailStats.clear();
+        _cardStatsSidecar.clear();
         for (final entry in parsed.entries) {
+          final key = entry.key.toString();
           if (entry.value is List) {
-            _cardFailStats[entry.key.toString()] = (entry.value as List)
-                .whereType<num>()
-                .map((e) => e.toInt())
-                .toList();
+            // Format v1.2.0 rétrocompatible : List<int> de failTimestamps
+            _cardStatsSidecar[key] = _PersistedCardStats(
+              failTimestamps: (entry.value as List)
+                  .whereType<num>()
+                  .map((e) => e.toInt())
+                  .toList(),
+            );
+          } else if (entry.value is Map) {
+            final m = Map<String, dynamic>.from(entry.value as Map);
+            _cardStatsSidecar[key] = _PersistedCardStats(
+              failTimestamps: (m['fails'] as List?)
+                      ?.whereType<num>()
+                      .map((e) => e.toInt())
+                      .toList() ??
+                  [],
+              stability: (m['s'] as num?)?.toDouble(),
+              difficulty: (m['d'] as num?)?.toDouble(),
+              lapses: (m['l'] as num?)?.toInt(),
+            );
           }
         }
       }
@@ -517,25 +561,71 @@ class StorageService {
   Future<void> _saveCardStatsSidecar() async {
     final path = _storageDirectoryPath;
     if (kIsWeb || path == null) return;
+    _hasQueuedCardStatsSave = true;
+    if (_cardStatsSaveInFlight != null) {
+      return _cardStatsSaveInFlight!;
+    }
+    _cardStatsSaveInFlight = _drainCardStatsQueue();
+    return _cardStatsSaveInFlight!;
+  }
+
+  Future<void> _drainCardStatsQueue() async {
     try {
-      if (!await Directory(path).exists()) return;
-      final tmp = File('$path/card_stats.json.tmp');
-      final target = File('$path/card_stats.json');
-      await tmp.writeAsString(jsonEncode(_cardFailStats), flush: true);
-      await tmp.rename(target.path);
-    } catch (e) {
-      debugPrint('Erreur écriture card_stats.json: $e');
+      while (_hasQueuedCardStatsSave) {
+        _hasQueuedCardStatsSave = false;
+        final path = _storageDirectoryPath;
+        if (kIsWeb || path == null) break;
+        try {
+          if (!await Directory(path).exists()) continue;
+          final Map<String, dynamic> encoded = {};
+          for (final entry in _cardStatsSidecar.entries) {
+            final v = entry.value;
+            if (v.failTimestamps.isEmpty && (v.stability == null || v.stability! <= 0) && (v.lapses ?? 0) <= 0) {
+              continue;
+            }
+            encoded[entry.key] = {
+              if (v.failTimestamps.isNotEmpty) 'fails': v.failTimestamps,
+              if (v.stability != null && v.stability! > 0) 's': v.stability,
+              if (v.difficulty != null) 'd': v.difficulty,
+              if (v.lapses != null && v.lapses! > 0) 'l': v.lapses,
+            };
+          }
+          final tmp = File('$path/card_stats.json.tmp');
+          final target = File('$path/card_stats.json');
+          await tmp.writeAsString(jsonEncode(encoded), flush: true);
+          await tmp.rename(target.path);
+        } catch (e) {
+          debugPrint('Erreur écriture card_stats.json: $e');
+        }
+      }
+    } finally {
+      _cardStatsSaveInFlight = null;
     }
   }
 
-  void _hydrateCardStats(Flashcard card, {String? deckName}) {
+  void _hydrateCardStats(Flashcard card, {String? deckName, bool isLegacyMinutes = false}) {
     final dName = deckName ?? card.deck.value?.name ?? '';
-    if (dName.isEmpty) return;
-    final key = _cardStatsKey(dName, card.front);
-    final stored = _cardFailStats[key];
-    if (stored != null && stored.isNotEmpty) {
-      final merged = <int>{...card.failTimestamps, ...stored}.toList()..sort();
-      card.failTimestamps = merged;
+    if (dName.isNotEmpty) {
+      final key = _cardStatsKey(dName, card.front);
+      final stored = _cardStatsSidecar[key];
+      if (stored != null) {
+        if (stored.failTimestamps.isNotEmpty) {
+          final merged = <int>{...card.failTimestamps, ...stored.failTimestamps}.toList()..sort();
+          card.failTimestamps = merged;
+        }
+        if (stored.stability != null && stored.stability! > 0.0 && card.stability <= 0.0) {
+          card.stability = stored.stability!;
+        }
+        if (stored.difficulty != null && (stored.stability ?? 0.0) > 0.0) {
+          card.difficulty = stored.difficulty!;
+        }
+        if (stored.lapses != null && stored.lapses! > card.lapses) {
+          card.lapses = stored.lapses!;
+        }
+      }
+    }
+    if (!isLegacyMinutes && card.reps > 0 && !card.hasFsrsState) {
+      FsrsService.initializeFsrsFromLegacyLongTerm(card);
     }
   }
 
@@ -543,10 +633,47 @@ class StorageService {
     final dName = deckName ?? card.deck.value?.name ?? '';
     if (dName.isEmpty) return;
     final key = _cardStatsKey(dName, card.front);
-    if (card.failTimestamps.isEmpty) {
-      _cardFailStats.remove(key);
+    final hasAnyFails = card.failTimestamps.isNotEmpty;
+    final hasAnyFsrs = card.hasFsrsState;
+    if (!hasAnyFails && !hasAnyFsrs) {
+      _cardStatsSidecar.remove(key);
     } else {
-      _cardFailStats[key] = List<int>.from(card.failTimestamps)..sort();
+      _cardStatsSidecar[key] = _PersistedCardStats(
+        failTimestamps: List<int>.from(card.failTimestamps)..sort(),
+        stability: hasAnyFsrs ? card.stability : null,
+        difficulty: hasAnyFsrs ? card.difficulty : null,
+        lapses: card.lapses,
+      );
+    }
+  }
+
+  /// Migre automatiquement tous les anciens paquets `intensiveMinutes` vers `longTermDays` (jours FSRS).
+  Future<void> _migrateLegacyMinutesDecksToDays() async {
+    final decks = await getAllDecks();
+    bool anyMigrated = false;
+
+    for (final deck in decks) {
+      if (deck.mode != FsrsMode.intensiveMinutes) continue;
+      final cards = await getCardsForDeck(deck.id);
+      for (final card in cards) {
+        FsrsService.migrateLegacyMinutesCard(card);
+        _syncCardStatsToMemory(card, deckName: deck.name);
+      }
+      deck.mode = FsrsMode.longTermDays;
+      if (hasIsar) {
+        await _isar!.writeTxn(() async {
+          await _isar!.flashcards.putAll(cards);
+          final actual = await _isar!.decks.get(deck.id) ?? deck;
+          actual.mode = FsrsMode.longTermDays;
+          await _isar!.decks.put(actual);
+        });
+      }
+      anyMigrated = true;
+    }
+
+    if (anyMigrated) {
+      await _saveCardStatsSidecar();
+      _enqueueMirrorBackup();
     }
   }
 
@@ -554,8 +681,9 @@ class StorageService {
   Future<List<Deck>> getAllDecks() async {
     if (!hasIsar) {
       for (final d in _webDecks) {
+        final isMin = d.mode == FsrsMode.intensiveMinutes;
         for (final c in d.webCards) {
-          _hydrateCardStats(c, deckName: d.name);
+          _hydrateCardStats(c, deckName: d.name, isLegacyMinutes: isMin);
         }
       }
       return List.unmodifiable(_webDecks);
@@ -564,8 +692,9 @@ class StorageService {
       final decks = await _isar!.decks.where().findAll();
       for (var deck in decks) {
         await deck.cards.load();
+        final isMin = deck.mode == FsrsMode.intensiveMinutes;
         for (final c in deck.cards) {
-          _hydrateCardStats(c, deckName: deck.name);
+          _hydrateCardStats(c, deckName: deck.name, isLegacyMinutes: isMin);
         }
       }
       return decks;
@@ -575,8 +704,8 @@ class StorageService {
     }
   }
 
-  /// Crée un nouveau paquet
-  Future<Deck> createDeck(String name, {FsrsMode mode = FsrsMode.intensiveMinutes}) async {
+  /// Crée un nouveau paquet (FSRS en jours uniquement)
+  Future<Deck> createDeck(String name, {FsrsMode mode = FsrsMode.longTermDays}) async {
     if (!hasIsar) {
       final existing = _webDecks.where((d) => d.name == name.trim()).firstOrNull;
       if (existing != null) {
@@ -624,7 +753,7 @@ class StorageService {
       target.name = clean;
       deck.name = clean;
       for (final c in target.webCards) {
-        _cardFailStats.remove(_cardStatsKey(oldName, c.front));
+        _cardStatsSidecar.remove(_cardStatsKey(oldName, c.front));
         _syncCardStatsToMemory(c, deckName: clean);
       }
       await _saveCardStatsSidecar();
@@ -644,7 +773,7 @@ class StorageService {
 
     final cards = await getCardsForDeck(deck.id);
     for (final c in cards) {
-      _cardFailStats.remove(_cardStatsKey(oldName, c.front));
+      _cardStatsSidecar.remove(_cardStatsKey(oldName, c.front));
       _syncCardStatsToMemory(c, deckName: clean);
     }
     await _saveCardStatsSidecar();
@@ -680,7 +809,7 @@ class StorageService {
       final target = _webDecks.where((d) => d.id == deckId).firstOrNull;
       if (target != null) {
         for (final c in target.webCards) {
-          _cardFailStats.remove(_cardStatsKey(target.name, c.front));
+          _cardStatsSidecar.remove(_cardStatsKey(target.name, c.front));
         }
       }
       _webDecks.removeWhere((d) => d.id == deckId);
@@ -694,7 +823,7 @@ class StorageService {
 
     await deck.cards.load();
     for (final c in deck.cards) {
-      _cardFailStats.remove(_cardStatsKey(deck.name, c.front));
+      _cardStatsSidecar.remove(_cardStatsKey(deck.name, c.front));
     }
     final cardIds = deck.cards.map((c) => c.id).toList();
 
@@ -712,8 +841,9 @@ class StorageService {
     if (!hasIsar) {
       final deck = _webDecks.where((d) => d.id == deckId).firstOrNull;
       if (deck == null) return [];
+      final isMin = deck.mode == FsrsMode.intensiveMinutes;
       for (final c in deck.webCards) {
-        _hydrateCardStats(c, deckName: deck.name);
+        _hydrateCardStats(c, deckName: deck.name, isLegacyMinutes: isMin);
       }
       return deck.webCards.toList();
     }
@@ -721,8 +851,9 @@ class StorageService {
     final deck = await _isar!.decks.get(deckId);
     if (deck == null) return [];
     await deck.cards.load();
+    final isMin = deck.mode == FsrsMode.intensiveMinutes;
     for (final c in deck.cards) {
-      _hydrateCardStats(c, deckName: deck.name);
+      _hydrateCardStats(c, deckName: deck.name, isLegacyMinutes: isMin);
     }
     return deck.cards.toList();
   }
@@ -825,7 +956,7 @@ class StorageService {
       for (var d in _webDecks) {
         final removed = d.webCards.where((c) => c.id == cardId).toList();
         for (final c in removed) {
-          _cardFailStats.remove(_cardStatsKey(d.name, c.front));
+          _cardStatsSidecar.remove(_cardStatsKey(d.name, c.front));
         }
         d.webCards.removeWhere((c) => c.id == cardId);
       }
@@ -838,7 +969,7 @@ class StorageService {
     if (existing != null) {
       await existing.deck.load();
       if (existing.deck.value != null) {
-        _cardFailStats.remove(_cardStatsKey(existing.deck.value!.name, existing.front));
+        _cardStatsSidecar.remove(_cardStatsKey(existing.deck.value!.name, existing.front));
       }
     }
     await _isar!.writeTxn(() async {
@@ -995,6 +1126,9 @@ class StorageService {
           'reps': c.reps,
           'interval': c.interval,
           'ease': c.ease,
+          if (c.hasFsrsState) 'stability': c.stability,
+          if (c.hasFsrsState) 'difficulty': c.difficulty,
+          if (c.lapses > 0) 'lapses': c.lapses,
           'dueDate': c.dueDate.toIso8601String(),
           'lastReviewed': c.lastReviewed?.toIso8601String(),
           if (c.failTimestamps.isNotEmpty) 'failTimestamps': c.failTimestamps,
@@ -1004,7 +1138,7 @@ class StorageService {
 
     final Map<String, dynamic> root = {
       'app': 'Kawaii Flashcards',
-      'version': 3,
+      'version': 4,
       'exportedAt': DateTime.now().toIso8601String(),
       'settings': ?finalSettings,
       'streak': ?finalStreak,
@@ -1083,19 +1217,22 @@ class StorageService {
       if (deckName == null || deckName.isEmpty) continue;
 
       final modeStr = deckMap['mode'] as String?;
-      final mode = modeStr == 'longTermDays' ? FsrsMode.longTermDays : FsrsMode.intensiveMinutes;
+      final wasLegacyMinutes = modeStr == 'intensiveMinutes';
       final isActive = deckMap['isActive'] as bool? ?? true;
       final createdAtStr = deckMap['createdAt'] as String?;
       final createdAt = createdAtStr != null ? DateTime.tryParse(createdAtStr) : null;
 
       Deck? targetDeck = deckByLowerName[deckName.toLowerCase()];
       if (targetDeck == null) {
-        targetDeck = await createDeck(deckName, mode: mode);
+        targetDeck = await createDeck(deckName, mode: FsrsMode.longTermDays);
         targetDeck.isActive = isActive;
         if (createdAt != null) targetDeck.createdAt = createdAt;
         await updateDeck(targetDeck);
         deckByLowerName[deckName.toLowerCase()] = targetDeck;
         decksAdded++;
+      } else if (targetDeck.mode == FsrsMode.intensiveMinutes) {
+        targetDeck.mode = FsrsMode.longTermDays;
+        await updateDeck(targetDeck);
       }
 
       final rawCards = deckMap['cards'];
@@ -1118,6 +1255,9 @@ class StorageService {
           final reps = (cardMap['reps'] as num?)?.toInt() ?? 0;
           final interval = (cardMap['interval'] as num?)?.toDouble() ?? 0.0;
           final ease = (cardMap['ease'] as num?)?.toDouble() ?? 2.5;
+          final importedStability = (cardMap['stability'] as num?)?.toDouble();
+          final importedDifficulty = (cardMap['difficulty'] as num?)?.toDouble();
+          final importedLapses = (cardMap['lapses'] as num?)?.toInt();
           final dueDateStr = cardMap['dueDate'] as String?;
           final dueDate = dueDateStr != null ? (DateTime.tryParse(dueDateStr) ?? DateTime.now()) : DateTime.now();
           final lastReviewedStr = cardMap['lastReviewed'] as String?;
@@ -1139,9 +1279,25 @@ class StorageService {
               ..dueDate = dueDate
               ..lastReviewed = lastReviewed
               ..failTimestamps = (List<int>.from(importedFails)..sort());
+            if (wasLegacyMinutes && importedStability == null) {
+              FsrsService.migrateLegacyMinutesCard(newCard);
+            } else {
+              if (importedStability != null && importedStability > 0) {
+                newCard.stability = importedStability;
+              }
+              if (importedDifficulty != null) {
+                newCard.difficulty = importedDifficulty.clamp(1.0, 10.0);
+              }
+              if (importedLapses != null && importedLapses >= 0) {
+                newCard.lapses = importedLapses;
+              }
+              if (newCard.reps > 0 && !newCard.hasFsrsState) {
+                FsrsService.initializeFsrsFromLegacyLongTerm(newCard);
+              }
+            }
             cardsToAdd.add(newCard);
             existingByFront[front] = newCard;
-            if (importedFails.isNotEmpty) statsChanged = true;
+            if (importedFails.isNotEmpty || newCard.hasFsrsState) statsChanged = true;
             cardsAdded++;
           } else {
             bool shouldUpdate = false;
@@ -1178,6 +1334,22 @@ class StorageService {
               existingCard.ease = ease;
               existingCard.dueDate = dueDate;
               existingCard.lastReviewed = lastReviewed;
+              if (wasLegacyMinutes && importedStability == null) {
+                FsrsService.migrateLegacyMinutesCard(existingCard);
+              } else {
+                if (importedStability != null && importedStability > 0) {
+                  existingCard.stability = importedStability;
+                }
+                if (importedDifficulty != null) {
+                  existingCard.difficulty = importedDifficulty.clamp(1.0, 10.0);
+                }
+                if (importedLapses != null && importedLapses >= 0) {
+                  existingCard.lapses = importedLapses;
+                }
+                if (existingCard.reps > 0 && !existingCard.hasFsrsState) {
+                  FsrsService.initializeFsrsFromLegacyLongTerm(existingCard);
+                }
+              }
               cardsToSave.add(existingCard);
               cardsUpdated++;
             }

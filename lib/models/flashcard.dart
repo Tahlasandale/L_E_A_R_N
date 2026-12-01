@@ -25,6 +25,20 @@ class Flashcard {
   @ignore
   List<int> failTimestamps = [];
 
+  /// État FSRS-4.5 (en jours), persisté dans `card_stats.json` et Backup JSON v4
+  /// afin de ne jamais altérer le schéma binaire Isar (`flashcard.g.dart`).
+  @ignore
+  double stability = 0.0;
+
+  @ignore
+  double difficulty = 5.0;
+
+  @ignore
+  int lapses = 0;
+
+  @ignore
+  bool get hasFsrsState => stability > 0.0 || lapses > 0;
+
   /// Enregistre un échec et purge les entrées de plus de 30 jours.
   void recordFail({DateTime? now}) {
     final ref = (now ?? DateTime.now()).toUtc();

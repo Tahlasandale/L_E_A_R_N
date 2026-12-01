@@ -218,16 +218,11 @@ class NotificationService {
       body = "(ง'̀-'́)ง $dueCardsCount cartes t'attendent ! 2 minutes de révision suffisent.";
     } else {
       // Aucune carte due maintenant : calculer la date critique FSRS
-      final dueDates = allCards.map((c) => c.dueDate).toList();
-      final criticalDate = FsrsService.findCriticalDueDate(
-        dueDates: dueDates,
-        totalCards: allCards.length,
-        desiredRetention: desiredRetention,
-      );
+      final criticalDate = FsrsService.findCriticalDueDate(allCards, now: now);
 
       if (criticalDate != null && criticalDate.isAfter(now)) {
         targetDate = criticalDate;
-        final threshold = FsrsService.calculateCriticalThreshold(allCards.length, desiredRetention: desiredRetention);
+        final threshold = FsrsService.calculateCriticalThreshold(allCards.length);
         body = "(ง'̀-'́)ง $threshold cartes sont prêtes pour ta révision !";
       }
     }

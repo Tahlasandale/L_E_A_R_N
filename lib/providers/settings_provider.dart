@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/review_item.dart';
+import '../models/swipe_mapping.dart';
 
 class SettingsProvider with ChangeNotifier {
   final String? customDirectoryPath;
@@ -15,6 +16,8 @@ class SettingsProvider with ChangeNotifier {
   int _dailyReviewCardsLimit = 50; // Limite par défaut : 50 révisions / jour (0 = illimité)
   int _bestTimeAttackScore = 0;
   CardDirectionMode _cardDirectionMode = CardDirectionMode.normal;
+  int _maxIntervalDays = 365; // Plafond d'intervalle FSRS en jours (30..3650)
+  SwipeMapping _swipeMapping = SwipeMapping.defaults;
 
   double get desiredRetention => _desiredRetention;
   int get desiredRetentionPercent => (_desiredRetention * 100).round();
@@ -23,6 +26,8 @@ class SettingsProvider with ChangeNotifier {
   int get dailyReviewCardsLimit => _dailyReviewCardsLimit;
   int get bestTimeAttackScore => _bestTimeAttackScore;
   CardDirectionMode get cardDirectionMode => _cardDirectionMode;
+  int get maxIntervalDays => _maxIntervalDays;
+  SwipeMapping get swipeMapping => _swipeMapping;
 
   Future<String?> _resolveDirPath() async {
     if (customDirectoryPath != null) return customDirectoryPath;
@@ -57,6 +62,8 @@ class SettingsProvider with ChangeNotifier {
       'dailyReviewCardsLimit': _dailyReviewCardsLimit,
       'bestTimeAttackScore': _bestTimeAttackScore,
       'cardDirectionMode': _cardDirectionMode.storageName,
+      'maxIntervalDays': _maxIntervalDays,
+      'swipeMapping': _swipeMapping.toJson(),
       'updatedAt': DateTime.now().toIso8601String(),
     };
   }
@@ -90,6 +97,12 @@ class SettingsProvider with ChangeNotifier {
     }
     if (data.containsKey('cardDirectionMode') && data['cardDirectionMode'] is String) {
       _cardDirectionMode = CardDirectionModeX.fromStorageName(data['cardDirectionMode'] as String);
+    }
+    if (data.containsKey('maxIntervalDays') && data['maxIntervalDays'] is num) {
+      _maxIntervalDays = (data['maxIntervalDays'] as num).toInt().clamp(30, 3650);
+    }
+    if (data.containsKey('swipeMapping') && data['swipeMapping'] is Map) {
+      _swipeMapping = SwipeMapping.fromJson(data['swipeMapping']);
     }
 
     notifyListeners();
@@ -149,6 +162,31 @@ class SettingsProvider with ChangeNotifier {
     final next = _cardDirectionMode.next;
     await setCardDirectionMode(next);
     return next;
+  }
+
+  /// Met à jour l'intervalle maximal FSRS en jours (30 .. 3650)
+  Future<void> setMaxIntervalDays(int days) async {
+    _maxIntervalDays = days.clamp(30, 3650);
+    notifyListeners();
+    await _saveSettings();
+  }
+
+  /// Met à jour la configuration complète des gestes de swipe
+  Future<void> setSwipeMapping(SwipeMapping mapping) async {
+    if (_swipeMapping == mapping) return;
+    _swipeMapping = mapping;
+    notifyListeners();
+    await _saveSettings();
+  }
+
+  /// Assigne une note à une direction de swipe (avec échange automatique en cas de collision)
+  Future<void> assignSwipeDirection(SwipeDirection dir, int rating) async {
+    await setSwipeMapping(_swipeMapping.assign(dir, rating));
+  }
+
+  /// Réinitialise les gestes de swipe aux valeurs par défaut (v1.3.0)
+  Future<void> resetSwipeMapping() async {
+    await setSwipeMapping(SwipeMapping.defaults);
   }
 
   Future<void> _saveSettings() async {

@@ -61,6 +61,15 @@ class FsrsService {
 
   static DateTime _midnight(DateTime dt) => DateTime(dt.year, dt.month, dt.day);
 
+  /// Valide et normalise une liste de 17 poids FSRS-4.5 (retombe sur `defaultWeights` si invalide).
+  static List<double> normalizeWeights(List<double>? weights) {
+    if (weights == null || weights.length != 17) return defaultWeights;
+    for (final v in weights) {
+      if (!v.isFinite) return defaultWeights;
+    }
+    return weights;
+  }
+
   /// Probabilité de mémorisation R(t, S) selon la courbe d'oubli FSRS-4.5.
   static double retrievability({
     required double elapsedDays,
@@ -85,24 +94,30 @@ class FsrsService {
     return raw.round().clamp(1, maxDays);
   }
 
-  static double initialStability(int grade) {
+  static double initialStability(int grade, {List<double>? weights}) {
+    final w = normalizeWeights(weights);
     final idx = grade.clamp(1, 4) - 1;
-    return defaultWeights[idx];
+    return max(0.05, w[idx]);
   }
 
-  static double initialDifficulty(int grade) {
+  static double initialDifficulty(int grade, {List<double>? weights}) {
+    final w = normalizeWeights(weights);
     final g = grade.clamp(1, 4);
-    final d = defaultWeights[4] - exp(defaultWeights[5] * (g - 1)) + 1.0;
+    final d = w[4] - exp(w[5] * (g - 1)) + 1.0;
     return d.clamp(1.0, 10.0);
   }
 
-  static double nextDifficulty(double oldDifficulty, int grade) {
+  static double nextDifficulty(
+    double oldDifficulty,
+    int grade, {
+    List<double>? weights,
+  }) {
+    final w = normalizeWeights(weights);
     final g = grade.clamp(1, 4);
-    final delta = -defaultWeights[6] * (g - 3);
+    final delta = -w[6] * (g - 3);
     final candidate = oldDifficulty + delta;
-    final d0Easy = initialDifficulty(4);
-    final meanReverted =
-        defaultWeights[7] * d0Easy + (1.0 - defaultWeights[7]) * candidate;
+    final d0Easy = initialDifficulty(4, weights: w);
+    final meanReverted = w[7] * d0Easy + (1.0 - w[7]) * candidate;
     return meanReverted.clamp(1.0, 10.0);
   }
 
@@ -111,13 +126,15 @@ class FsrsService {
     required double stability,
     required double retrievabilityValue,
     required int grade,
+    List<double>? weights,
   }) {
-    final hardPenalty = grade == 2 ? defaultWeights[15] : 1.0;
-    final easyBonus = grade == 4 ? defaultWeights[16] : 1.0;
-    final growth = exp(defaultWeights[8]) *
+    final w = normalizeWeights(weights);
+    final hardPenalty = grade == 2 ? w[15] : 1.0;
+    final easyBonus = grade == 4 ? w[16] : 1.0;
+    final growth = exp(w[8]) *
         (11.0 - difficulty) *
-        pow(max(0.1, stability), -defaultWeights[9]) *
-        (exp(defaultWeights[10] * (1.0 - retrievabilityValue)) - 1.0) *
+        pow(max(0.1, stability), -w[9]) *
+        (exp(w[10] * (1.0 - retrievabilityValue)) - 1.0) *
         hardPenalty *
         easyBonus;
     return max(0.1, stability * (1.0 + growth));
@@ -127,12 +144,14 @@ class FsrsService {
     required double difficulty,
     required double stability,
     required double retrievabilityValue,
+    List<double>? weights,
   }) {
+    final w = normalizeWeights(weights);
     final sSafe = max(0.1, stability);
-    final sf = defaultWeights[11] *
-        pow(difficulty.clamp(1.0, 10.0), -defaultWeights[12]) *
-        (pow(sSafe + 1.0, defaultWeights[13]) - 1.0) *
-        exp(defaultWeights[14] * (1.0 - retrievabilityValue));
+    final sf = w[11] *
+        pow(difficulty.clamp(1.0, 10.0), -w[12]) *
+        (pow(sSafe + 1.0, w[13]) - 1.0) *
+        exp(w[14] * (1.0 - retrievabilityValue));
     return sf.clamp(0.1, sSafe);
   }
 
@@ -161,8 +180,10 @@ class FsrsService {
     DateTime? lastReviewed,
     double desiredRetention = 0.90,
     int maxIntervalDays = 365,
+    List<double>? weights,
     DateTime? referenceTime,
   }) {
+    final w = normalizeWeights(weights);
     final g = rating.clamp(1, 4);
     final now = referenceTime ?? DateTime.now();
     final today = _midnight(now);
@@ -177,8 +198,8 @@ class FsrsService {
 
     if (reps == 0 && (stability == null || stability <= 0.0)) {
       // Première révision absolue de la carte
-      nextS = initialStability(g);
-      nextD = initialDifficulty(g);
+      nextS = initialStability(g, weights: w);
+      nextD = initialDifficulty(g, weights: w);
       if (g == 1) {
         nextLapses += 1;
         nextInterval = 0.0;
@@ -207,7 +228,7 @@ class FsrsService {
           : max(1.0, interval);
 
       final r = retrievability(elapsedDays: elapsedDays, stability: currentS);
-      nextD = nextDifficulty(currentD, g);
+      nextD = nextDifficulty(currentD, g, weights: w);
 
       if (g == 1) {
         nextLapses += 1;
@@ -215,6 +236,7 @@ class FsrsService {
           difficulty: nextD,
           stability: currentS,
           retrievabilityValue: r,
+          weights: w,
         );
         nextInterval = 0.0;
         nextDueDate = today;
@@ -234,6 +256,7 @@ class FsrsService {
             stability: currentS,
             retrievabilityValue: r,
             grade: g,
+            weights: w,
           );
         }
 
@@ -263,6 +286,7 @@ class FsrsService {
     Flashcard card, {
     double desiredRetention = 0.90,
     int maxIntervalDays = 365,
+    List<double>? weights,
     DateTime? referenceTime,
   }) {
     final now = referenceTime ?? DateTime.now();
@@ -279,6 +303,7 @@ class FsrsService {
         rating: g,
         desiredRetention: desiredRetention,
         maxIntervalDays: maxIntervalDays,
+        weights: weights,
         referenceTime: now,
       );
       map[g] = res.interval.round();

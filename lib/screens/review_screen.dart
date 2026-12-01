@@ -3,11 +3,13 @@ import 'package:flutter/services.dart';
 import 'package:isar/isar.dart';
 import 'package:provider/provider.dart';
 import '../models/review_item.dart';
+import '../models/swipe_mapping.dart';
 import '../providers/deck_provider.dart';
 import '../providers/review_provider.dart';
 import '../providers/settings_provider.dart';
 import '../providers/stats_provider.dart';
 import '../providers/streak_provider.dart';
+import '../services/fsrs_service.dart';
 import '../services/storage_service.dart';
 import '../theme/catppuccin.dart';
 import '../widgets/boss_battle_header.dart';
@@ -17,13 +19,11 @@ import '../widgets/kawaii_button.dart';
 import '../widgets/swipeable_review_card.dart';
 
 class ReviewScreen extends StatefulWidget {
-  final bool isIntensiveMinutes;
   final bool isDailyQuotaSession;
   final List<Id> sessionDeckIds;
 
   const ReviewScreen({
     super.key,
-    required this.isIntensiveMinutes,
     this.isDailyQuotaSession = false,
     this.sessionDeckIds = const [],
   });
@@ -49,6 +49,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
       reviewProvider.rateBossCard(
         rating: rating,
         desiredRetention: settingsProvider.desiredRetention,
+        maxIntervalDays: settingsProvider.maxIntervalDays,
         storage: storage,
         streakProvider: streakProvider,
         statsProvider: statsProvider,
@@ -73,6 +74,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
     reviewProvider.rateCurrentCard(
       rating: rating,
       desiredRetention: settingsProvider.desiredRetention,
+      maxIntervalDays: settingsProvider.maxIntervalDays,
       storage: storage,
       streakProvider: streakProvider,
       statsProvider: statsProvider,
@@ -573,6 +575,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
                     child: SwipeableReviewCard(
                       cardKey: cardUniqueKey,
                       canSwipe: canInteractRating,
+                      swipeMapping: settingsProvider.swipeMapping,
                       onSwiped: _rate,
                       onSwipeBlocked: () {
                         ScaffoldMessenger.of(context).hideCurrentSnackBar();
@@ -609,51 +612,41 @@ class _ReviewScreenState extends State<ReviewScreen> {
 
                 const SizedBox(height: 10),
 
-                // --- 4 BOUTONS CONSERVÉS + FLÈCHES DIRECTIONNELLES ---
-                AnimatedOpacity(
-                  duration: const Duration(milliseconds: 220),
-                  opacity: canInteractRating ? 1.0 : 0.0,
-                  child: IgnorePointer(
-                    ignoring: !canInteractRating,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 14.0, vertical: 10.0),
-                      child: Row(
-                        children: [
-                          _buildRatingButton(
-                            label: 'À revoir',
-                            dirArrow: '←',
-                            emoji: '😭',
-                            rating: 1,
-                            color: Catppuccin.red,
+                // --- 4 BOUTONS CONSERVÉS + FLÈCHES DYNAMIQUES & APERÇU JOURS ---
+                Builder(
+                  builder: (context) {
+                    final mapping = settingsProvider.swipeMapping;
+                    final previews = FsrsService.previewIntervals(
+                      item.card,
+                      desiredRetention: settingsProvider.desiredRetention,
+                      maxIntervalDays: settingsProvider.maxIntervalDays,
+                    );
+                    return AnimatedOpacity(
+                      duration: const Duration(milliseconds: 220),
+                      opacity: canInteractRating ? 1.0 : 0.0,
+                      child: IgnorePointer(
+                        ignoring: !canInteractRating,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 14.0, vertical: 10.0),
+                          child: Row(
+                            children: [
+                              for (int r = 1; r <= 4; r++) ...[
+                                if (r > 1) const SizedBox(width: 8),
+                                _buildRatingButton(
+                                  label: SwipeMapping.ratingLabel(r),
+                                  dirArrow: mapping.arrowForRating(r),
+                                  emoji: SwipeMapping.ratingEmoji(r),
+                                  intervalHint: (previews[r] ?? 0) == 0 ? 'Aujourd\'hui' : '${previews[r]}j',
+                                  rating: r,
+                                  color: SwipeMapping.ratingColor(r),
+                                ),
+                              ],
+                            ],
                           ),
-                          const SizedBox(width: 8),
-                          _buildRatingButton(
-                            label: 'Trop dur',
-                            dirArrow: '↓',
-                            emoji: '🤔',
-                            rating: 2,
-                            color: Catppuccin.peach,
-                          ),
-                          const SizedBox(width: 8),
-                          _buildRatingButton(
-                            label: 'Je sais',
-                            dirArrow: '→',
-                            emoji: '😊',
-                            rating: 3,
-                            color: Catppuccin.green,
-                          ),
-                          const SizedBox(width: 8),
-                          _buildRatingButton(
-                            label: 'Trop facile',
-                            dirArrow: '↑',
-                            emoji: '🤩',
-                            rating: 4,
-                            color: Catppuccin.blue,
-                          ),
-                        ],
+                        ),
                       ),
-                    ),
-                  ),
+                    );
+                  },
                 ),
                 const SizedBox(height: 6),
               ],
@@ -668,6 +661,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
     required String label,
     required String dirArrow,
     required String emoji,
+    required String intervalHint,
     required int rating,
     required Color color,
   }) {
@@ -675,7 +669,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
       child: GestureDetector(
         onTap: () => _rate(rating),
         child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+          padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 4),
           decoration: BoxDecoration(
             color: color.withValues(alpha: 0.12),
             borderRadius: BorderRadius.circular(20),
@@ -706,7 +700,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
                   Text(emoji, style: const TextStyle(fontSize: 20)),
                 ],
               ),
-              const SizedBox(height: 4),
+              const SizedBox(height: 3),
               Text(
                 label,
                 maxLines: 1,
@@ -715,6 +709,17 @@ class _ReviewScreenState extends State<ReviewScreen> {
                   color: color,
                   fontWeight: FontWeight.w900,
                   fontSize: 10.5,
+                ),
+              ),
+              const SizedBox(height: 1),
+              Text(
+                intervalHint,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: color.withValues(alpha: 0.85),
+                  fontWeight: FontWeight.bold,
+                  fontSize: 9.5,
                 ),
               ),
             ],

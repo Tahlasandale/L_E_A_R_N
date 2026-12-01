@@ -19,13 +19,11 @@ import '../widgets/kawaii_button.dart';
 class QcmScreen extends StatefulWidget {
   final List<Flashcard> poolCards;
   final List<ReviewItem>? sessionItems;
-  final bool isIntensiveMinutes;
 
   const QcmScreen({
     super.key,
     required this.poolCards,
     this.sessionItems,
-    required this.isIntensiveMinutes,
   });
 
   @override
@@ -120,17 +118,15 @@ class _QcmScreenState extends State<QcmScreen> {
 
     final rating = isCorrect ? 4 : 1;
     final desiredRetention = settingsProvider.desiredRetention;
+    final maxIntervalDays = settingsProvider.maxIntervalDays;
     final card = item.card;
     final wasNewCard = card.reps == 0;
-    final useIntensive = widget.sessionItems != null
-        ? (item.deckMode.index == 0)
-        : widget.isIntensiveMinutes;
 
     _pendingRateCallback = () {
       reviewProvider.rateCurrentCard(
         rating: rating,
-        isIntensiveMinutes: useIntensive,
         desiredRetention: desiredRetention,
+        maxIntervalDays: maxIntervalDays,
         storage: storage,
         streakProvider: streakProvider,
         statsProvider: statsProvider,
@@ -144,14 +140,21 @@ class _QcmScreenState extends State<QcmScreen> {
         reps: card.reps,
         interval: card.interval,
         ease: card.ease,
+        stability: card.hasFsrsState ? card.stability : null,
+        difficulty: card.hasFsrsState ? card.difficulty : null,
+        lapses: card.lapses,
+        lastReviewed: card.lastReviewed,
         rating: rating,
-        isIntensiveMinutes: useIntensive,
         desiredRetention: desiredRetention,
+        maxIntervalDays: maxIntervalDays,
         referenceTime: now,
       );
       card.reps = res.reps;
       card.interval = res.interval;
       card.ease = res.ease;
+      card.stability = res.stability;
+      card.difficulty = res.difficulty;
+      card.lapses = res.lapses;
       card.dueDate = res.dueDate;
       card.lastReviewed = now;
       if (rating == 1) card.recordFail(now: now);

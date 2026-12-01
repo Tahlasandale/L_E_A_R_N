@@ -5,6 +5,7 @@ import '../models/deck.dart';
 import '../models/flashcard.dart';
 import '../providers/deck_provider.dart';
 import '../theme/catppuccin.dart';
+import '../widgets/card_detail_sheet.dart';
 import '../widgets/edit_card_modal.dart';
 import '../widgets/kawaii_button.dart';
 import 'csv_io_modal.dart';
@@ -222,71 +223,33 @@ class _DeckDetailScreenState extends State<DeckDetailScreen> {
       ),
       body: Column(
         children: [
-          // Bandeau d'information & bascule de mode
+          // Bandeau FSRS du paquet (Nouvelles / En cours / Matures)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                GestureDetector(
-                  onTap: () async {
-                    HapticFeedback.lightImpact();
-                    final newMode = currentDeck.mode == FsrsMode.intensiveMinutes
-                        ? FsrsMode.longTermDays
-                        : FsrsMode.intensiveMinutes;
-                    await deckProvider.switchDeckMode(currentDeck, newMode);
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          backgroundColor: Catppuccin.mantle,
-                          content: Text(
-                            newMode == FsrsMode.intensiveMinutes
-                                ? '⚡ Paquet basculé en Mode Colles (minutes) !'
-                                : '📆 Paquet basculé en Mode Long Terme (jours) !',
-                            style: const TextStyle(color: Catppuccin.sky, fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                      );
-                    }
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: currentDeck.mode == FsrsMode.intensiveMinutes
-                          ? Catppuccin.peach.withValues(alpha: 0.15)
-                          : Catppuccin.blue.withValues(alpha: 0.15),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: currentDeck.mode == FsrsMode.intensiveMinutes
-                            ? Catppuccin.peach
-                            : Catppuccin.blue,
-                        width: 1.5,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
+            child: Builder(
+              builder: (context) {
+                final deckCards = currentDeck.allCards;
+                final newCount = deckCards.where((c) => c.reps == 0).length;
+                final matureCount = deckCards.where((c) => c.reps > 0 && c.interval >= 21).length;
+                final learningCount = deckCards.length - newCount - matureCount;
+                return Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Wrap(
+                      spacing: 6,
                       children: [
-                        Text(
-                          currentDeck.mode == FsrsMode.intensiveMinutes ? 'Mode Colles ⚡' : 'Mode Long Terme 📆',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                            color: currentDeck.mode == FsrsMode.intensiveMinutes
-                                ? Catppuccin.peach
-                                : Catppuccin.blue,
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        const Icon(Icons.sync, size: 14, color: Catppuccin.subtext),
+                        _buildSummaryChip('Nouvelles: $newCount', Catppuccin.blue),
+                        _buildSummaryChip('En cours: $learningCount', Catppuccin.mauve),
+                        _buildSummaryChip('Matures: $matureCount', Catppuccin.green),
                       ],
                     ),
-                  ),
-                ),
-                Text(
-                  '${cards.length} carte${cards.length > 1 ? 's' : ''}',
-                  style: const TextStyle(color: Catppuccin.overlay, fontSize: 13, fontWeight: FontWeight.bold),
-                ),
-              ],
+                    Text(
+                      '${cards.length} carte${cards.length > 1 ? 's' : ''}',
+                      style: const TextStyle(color: Catppuccin.overlay, fontSize: 13, fontWeight: FontWeight.bold),
+                    ),
+                  ],
+                );
+              },
             ),
           ),
           // Barre de recherche
@@ -351,6 +314,7 @@ class _DeckDetailScreenState extends State<DeckDetailScreen> {
                           ),
                           margin: const EdgeInsets.symmetric(vertical: 4),
                           child: ListTile(
+                            onTap: () => _openCardInspector(card, deckProvider),
                             title: Text(
                               card.front,
                               maxLines: 1,
@@ -363,9 +327,15 @@ class _DeckDetailScreenState extends State<DeckDetailScreen> {
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(color: Catppuccin.sky),
                             ),
-                            trailing: IconButton(
-                              icon: const Icon(Icons.edit, size: 20, color: Catppuccin.overlay),
-                              onPressed: () => _showEditCardDialog(card),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _buildCardMaturityPill(card),
+                                IconButton(
+                                  icon: const Icon(Icons.edit, size: 20, color: Catppuccin.overlay),
+                                  onPressed: () => _showEditCardDialog(card),
+                                ),
+                              ],
                             ),
                           ),
                         ),
@@ -381,6 +351,116 @@ class _DeckDetailScreenState extends State<DeckDetailScreen> {
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         onPressed: _showAddCardDialog,
         child: const Icon(Icons.add, size: 28),
+      ),
+    );
+  }
+
+  Widget _buildSummaryChip(String label, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: color.withValues(alpha: 0.65), width: 1),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: color),
+      ),
+    );
+  }
+
+  Widget _buildCardMaturityPill(Flashcard card) {
+    final String label;
+    final Color color;
+    if (card.reps == 0) {
+      label = 'Nouvelle';
+      color = Catppuccin.blue;
+    } else if (card.interval >= 21) {
+      label = '${card.interval.round()}j';
+      color = Catppuccin.green;
+    } else if (card.interval >= 1) {
+      label = '${card.interval.round()}j';
+      color = Catppuccin.mauve;
+    } else {
+      label = 'À revoir';
+      color = Catppuccin.red;
+    }
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: color.withValues(alpha: 0.7)),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: color),
+      ),
+    );
+  }
+
+  void _openCardInspector(Flashcard card, DeckProvider deckProvider) {
+    CardDetailSheet.show(
+      context,
+      card: card,
+      onEdit: () => _showEditCardDialog(card),
+      onSkipTomorrow: () async {
+        await deckProvider.skipCardToTomorrow(card);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              backgroundColor: Catppuccin.mantle,
+              content: Text(
+                '⏰ Carte reportée à demain !',
+                style: TextStyle(color: Catppuccin.peach, fontWeight: FontWeight.bold),
+              ),
+            ),
+          );
+        }
+      },
+      onResetFsrs: () => _confirmResetFsrs(card, deckProvider),
+    );
+  }
+
+  void _confirmResetFsrs(Flashcard card, DeckProvider deckProvider) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Catppuccin.mantle,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        title: const Text(
+          'Réinitialiser FSRS ?',
+          style: TextStyle(color: Catppuccin.red, fontWeight: FontWeight.bold),
+        ),
+        content: const Text(
+          'Les répétitions, la stabilité, la difficulté et l\'historique d\'oublis de cette carte seront remis à zéro.',
+          style: TextStyle(color: Catppuccin.subtext, fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Annuler', style: TextStyle(color: Catppuccin.overlay)),
+          ),
+          TextButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              await deckProvider.resetCardFsrs(card);
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    backgroundColor: Catppuccin.mantle,
+                    content: Text(
+                      '🔄 Statistiques FSRS réinitialisées.',
+                      style: TextStyle(color: Catppuccin.sky, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                );
+              }
+            },
+            child: const Text('Réinitialiser', style: TextStyle(color: Catppuccin.red, fontWeight: FontWeight.bold)),
+          ),
+        ],
       ),
     );
   }

@@ -3,7 +3,6 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import '../models/deck.dart';
 import '../models/flashcard.dart';
 import '../models/review_item.dart';
 import '../providers/deck_provider.dart';
@@ -195,14 +194,21 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
       reps: card.reps,
       interval: card.interval,
       ease: card.ease,
+      stability: card.hasFsrsState ? card.stability : null,
+      difficulty: card.hasFsrsState ? card.difficulty : null,
+      lapses: card.lapses,
+      lastReviewed: card.lastReviewed,
       rating: rating,
-      isIntensiveMinutes: item.deckMode == FsrsMode.intensiveMinutes,
       desiredRetention: settingsProvider.desiredRetention,
+      maxIntervalDays: settingsProvider.maxIntervalDays,
       referenceTime: now,
     );
     card.reps = result.reps;
     card.interval = result.interval;
     card.ease = result.ease;
+    card.stability = result.stability;
+    card.difficulty = result.difficulty;
+    card.lapses = result.lapses;
     card.dueDate = result.dueDate;
     card.lastReviewed = now;
     if (!isCorrect) {

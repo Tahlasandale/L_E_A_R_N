@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import '../models/deck.dart';
 import '../models/review_item.dart';
 import '../providers/deck_provider.dart';
 import '../providers/review_provider.dart';
@@ -105,7 +104,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
             context,
             MaterialPageRoute(
               builder: (_) => ReviewScreen(
-                isIntensiveMinutes: deckProvider.isSelectedModeIntensive,
                 isDailyQuotaSession: true,
                 sessionDeckIds: selectedIds,
               ),
@@ -129,7 +127,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
       context,
       MaterialPageRoute(
         builder: (_) => ReviewScreen(
-          isIntensiveMinutes: deckProvider.isSelectedModeIntensive,
           isDailyQuotaSession: true,
           sessionDeckIds: selectedIds,
         ),
@@ -171,7 +168,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
         builder: (_) => QcmScreen(
           poolCards: poolCards,
           sessionItems: items,
-          isIntensiveMinutes: deckProvider.isSelectedModeIntensive,
         ),
       ),
     );
@@ -254,67 +250,38 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   void _showCreateDeckDialog() {
     final controller = TextEditingController();
-    FsrsMode selectedMode = FsrsMode.intensiveMinutes;
 
     showDialog(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (context, setState) {
-          return AlertDialog(
-            backgroundColor: Catppuccin.mantle,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(25)),
-            title: const Text('Nouveau Paquet 📚', style: TextStyle(color: Catppuccin.sky, fontWeight: FontWeight.bold)),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                TextField(
-                  controller: controller,
-                  style: const TextStyle(color: Catppuccin.text),
-                  decoration: const InputDecoration(
-                    labelText: 'Nom du paquet (ex: Maths, Japonais...)',
-                    labelStyle: TextStyle(color: Catppuccin.overlay),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                DropdownButton<FsrsMode>(
-                  value: selectedMode,
-                  dropdownColor: Catppuccin.crust,
-                  style: const TextStyle(color: Catppuccin.text, fontWeight: FontWeight.bold),
-                  items: const [
-                    DropdownMenuItem(
-                      value: FsrsMode.intensiveMinutes,
-                      child: Text('Mode Colles (Minutes/Heures)'),
-                    ),
-                    DropdownMenuItem(
-                      value: FsrsMode.longTermDays,
-                      child: Text('Mode Long terme (Jours)'),
-                    ),
-                  ],
-                  onChanged: (val) {
-                    if (val != null) setState(() => selectedMode = val);
-                  },
-                ),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('Annuler', style: TextStyle(color: Catppuccin.overlay)),
-              ),
-              TextButton(
-                onPressed: () async {
-                  final name = controller.text.trim();
-                  if (name.isNotEmpty) {
-                    final provider = Provider.of<DeckProvider>(context, listen: false);
-                    await provider.createDeck(name, mode: selectedMode);
-                    if (context.mounted) Navigator.pop(ctx);
-                  }
-                },
-                child: const Text('Créer ⚡', style: TextStyle(color: Catppuccin.blue, fontWeight: FontWeight.bold)),
-              ),
-            ],
-          );
-        },
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Catppuccin.mantle,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(25)),
+        title: const Text('Nouveau Paquet 📚', style: TextStyle(color: Catppuccin.sky, fontWeight: FontWeight.bold)),
+        content: TextField(
+          controller: controller,
+          style: const TextStyle(color: Catppuccin.text),
+          decoration: const InputDecoration(
+            labelText: 'Nom du paquet (ex: Maths, Japonais...)',
+            labelStyle: TextStyle(color: Catppuccin.overlay),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Annuler', style: TextStyle(color: Catppuccin.overlay)),
+          ),
+          TextButton(
+            onPressed: () async {
+              final name = controller.text.trim();
+              if (name.isNotEmpty) {
+                final provider = Provider.of<DeckProvider>(context, listen: false);
+                await provider.createDeck(name);
+                if (context.mounted) Navigator.pop(ctx);
+              }
+            },
+            child: const Text('Créer ⚡', style: TextStyle(color: Catppuccin.blue, fontWeight: FontWeight.bold)),
+          ),
+        ],
       ),
     ).whenComplete(controller.dispose);
   }

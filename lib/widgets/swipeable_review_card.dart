@@ -1,6 +1,7 @@
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../models/swipe_mapping.dart';
 import '../theme/catppuccin.dart';
 
 enum _SwipeDir { none, left, right, up, down }
@@ -19,16 +20,18 @@ class _SwipeStyle {
   });
 }
 
-/// Enveloppe de geste Tinder 2D fluide en 4 directions :
+/// Enveloppe de geste Tinder 2D fluide en 4 directions configurables :
+/// Valeurs par défaut (v1.3.0) :
 /// - Droite (→) : Je sais (rating 3, vert)
-/// - Gauche (←) : À revoir (rating 1, rouge)
+/// - Gauche (←) : Trop dur (rating 2, pêche)
 /// - Haut (↑)   : Trop facile (rating 4, bleu)
-/// - Bas (↓)    : Trop dur (rating 2, pêche)
+/// - Bas (↓)    : À revoir (rating 1, rouge)
 class SwipeableReviewCard extends StatefulWidget {
   final Object? cardKey;
   final bool canSwipe;
   final ValueChanged<int> onSwiped;
   final VoidCallback? onSwipeBlocked;
+  final SwipeMapping swipeMapping;
   final Widget child;
   final Widget Function(Color? borderOverride)? builder;
 
@@ -38,6 +41,7 @@ class SwipeableReviewCard extends StatefulWidget {
     required this.canSwipe,
     required this.onSwiped,
     this.onSwipeBlocked,
+    this.swipeMapping = SwipeMapping.defaults,
     required this.child,
     this.builder,
   });
@@ -99,38 +103,36 @@ class _SwipeableReviewCardState extends State<SwipeableReviewCard>
   }
 
   _SwipeStyle? _styleForDir(_SwipeDir dir) {
+    final SwipeDirection? mappedDir;
+    final double tilt;
     switch (dir) {
       case _SwipeDir.right:
-        return const _SwipeStyle(
-          rating: 3,
-          label: 'JE SAIS 😊',
-          color: Catppuccin.green,
-          tilt: -0.14,
-        );
+        mappedDir = SwipeDirection.right;
+        tilt = -0.14;
+        break;
       case _SwipeDir.left:
-        return const _SwipeStyle(
-          rating: 1,
-          label: 'À REVOIR 😭',
-          color: Catppuccin.red,
-          tilt: 0.14,
-        );
+        mappedDir = SwipeDirection.left;
+        tilt = 0.14;
+        break;
       case _SwipeDir.up:
-        return const _SwipeStyle(
-          rating: 4,
-          label: 'TROP FACILE 🤩',
-          color: Catppuccin.blue,
-          tilt: -0.06,
-        );
+        mappedDir = SwipeDirection.up;
+        tilt = -0.06;
+        break;
       case _SwipeDir.down:
-        return const _SwipeStyle(
-          rating: 2,
-          label: 'TROP DUR 🤔',
-          color: Catppuccin.peach,
-          tilt: 0.06,
-        );
+        mappedDir = SwipeDirection.down;
+        tilt = 0.06;
+        break;
       case _SwipeDir.none:
         return null;
     }
+
+    final rating = widget.swipeMapping.ratingFor(mappedDir);
+    return _SwipeStyle(
+      rating: rating,
+      label: SwipeMapping.ratingOverlayLabel(rating),
+      color: SwipeMapping.ratingColor(rating),
+      tilt: tilt,
+    );
   }
 
   double _primaryMagnitude(Offset offset, _SwipeDir dir) {

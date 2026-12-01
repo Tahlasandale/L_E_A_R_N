@@ -3,6 +3,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import '../models/swipe_mapping.dart';
 import '../providers/deck_provider.dart';
 import '../providers/settings_provider.dart';
 import '../providers/stats_provider.dart';
@@ -460,6 +461,116 @@ class SettingsScreen extends StatelessWidget {
                         style: const TextStyle(color: Catppuccin.subtext, fontSize: 12, height: 1.35),
                       ),
                     ),
+                    const SizedBox(height: 18),
+                    const Divider(color: Catppuccin.surface0),
+                    const SizedBox(height: 14),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'Intervalle maximal FSRS (en jours)',
+                            style: TextStyle(color: Catppuccin.text, fontWeight: FontWeight.bold, fontSize: 14),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Catppuccin.sky.withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: Catppuccin.sky, width: 1.5),
+                          ),
+                          child: Text(
+                            '${settingsProvider.maxIntervalDays} j',
+                            style: const TextStyle(color: Catppuccin.sky, fontWeight: FontWeight.w900, fontSize: 13),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'Moteur FSRS-4.5 en jours uniquement : plafond maximum entre deux révisions.',
+                      style: TextStyle(color: Catppuccin.overlay, fontSize: 12),
+                    ),
+                    Slider(
+                      value: settingsProvider.maxIntervalDays.toDouble().clamp(30, 1095),
+                      min: 30,
+                      max: 1095,
+                      divisions: 71,
+                      activeColor: Catppuccin.sky,
+                      inactiveColor: Catppuccin.surface0,
+                      onChanged: (val) {
+                        HapticFeedback.selectionClick();
+                        final rounded = (val / 15).round() * 15;
+                        settingsProvider.setMaxIntervalDays(rounded.clamp(30, 3650));
+                      },
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        _buildQuotaPresetChip(currentValue: settingsProvider.maxIntervalDays, targetValue: 90, label: '90j', accent: Catppuccin.sky, onTap: settingsProvider.setMaxIntervalDays),
+                        _buildQuotaPresetChip(currentValue: settingsProvider.maxIntervalDays, targetValue: 180, label: '180j', accent: Catppuccin.sky, onTap: settingsProvider.setMaxIntervalDays),
+                        _buildQuotaPresetChip(currentValue: settingsProvider.maxIntervalDays, targetValue: 365, label: '365j 🎯', accent: Catppuccin.sky, onTap: settingsProvider.setMaxIntervalDays),
+                        _buildQuotaPresetChip(currentValue: settingsProvider.maxIntervalDays, targetValue: 730, label: '730j', accent: Catppuccin.sky, onTap: settingsProvider.setMaxIntervalDays),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 24),
+
+          // --- GESTES DE SWIPE CONFIGURABLES ---
+          Consumer<SettingsProvider>(
+            builder: (context, settingsProvider, _) {
+              final mapping = settingsProvider.swipeMapping;
+              return Container(
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  color: Catppuccin.mantle,
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(color: Catppuccin.surface0, width: 2.5),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Text('👆', style: TextStyle(fontSize: 24)),
+                        const SizedBox(width: 10),
+                        const Expanded(
+                          child: Text(
+                            'Gestes de Swipe',
+                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Catppuccin.text),
+                          ),
+                        ),
+                        TextButton.icon(
+                          onPressed: mapping == SwipeMapping.defaults
+                              ? null
+                              : () {
+                                  HapticFeedback.lightImpact();
+                                  settingsProvider.resetSwipeMapping();
+                                },
+                          icon: const Icon(Icons.restart_alt, size: 16),
+                          label: const Text('Par défaut', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'Associe chaque direction de swipe à une réponse FSRS. Choisir une note déjà utilisée échange automatiquement les deux directions.',
+                      style: TextStyle(color: Catppuccin.subtext, fontSize: 13, height: 1.4),
+                    ),
+                    const SizedBox(height: 14),
+                    for (final dir in const [
+                      SwipeDirection.right,
+                      SwipeDirection.left,
+                      SwipeDirection.up,
+                      SwipeDirection.down,
+                    ])
+                      _buildSwipeMappingRow(context, settingsProvider, dir),
                   ],
                 ),
               );
@@ -628,7 +739,7 @@ class SettingsScreen extends StatelessWidget {
                         const SizedBox(width: 10),
                         const Expanded(
                           child: Text(
-                            'Mode Colles : Affichage Bonne Réponse',
+                            'QCM : Affichage Bonne Réponse',
                             style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Catppuccin.text),
                           ),
                         ),
@@ -710,7 +821,7 @@ class SettingsScreen extends StatelessWidget {
                     SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        'Sauvegarde & Migrations (JSON v3)',
+                        'Sauvegarde & Migrations (JSON v4)',
                         style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Catppuccin.text),
                       ),
                     ),
@@ -857,19 +968,97 @@ class SettingsScreen extends StatelessWidget {
                 ),
                 SizedBox(height: 12),
                 Text(
-                  'Kawaii Flashcards v1.2.0\n'
-                  '• Migrations Zéro-Perte : compatibilité Isar préservée, Anti-Wipe Shield & Backup v3\n'
-                  '• Swipe 4 directions fluide (→ Je sais, ← À revoir, ↑ Trop facile, ↓ Trop dur) + boutons\n'
-                  '• FlipCard3D sans spoiler au changement de carte & re-retournement illimité\n'
-                  '• Inversion à la volée (Normal / Inversé / Aléatoire) sans duplication CSV\n'
-                  '• Limites quotidiennes paramétrables (20 nouvelles / 50 révisions par défaut) & Skip demain\n'
-                  '• Mode Time Attack (2 min • +10s par bonne réponse) connecté au FSRS\n'
-                  '• Duel Boss final RPG sur les 3 cartes les plus ratées de la semaine\n'
-                  '• Onglet Stats 📊 avec heatmap d\'activité style GitHub\n'
-                  '• Édition à la volée unifiée en Révision, QCM et Détail paquet',
+                  'Kawaii Flashcards v1.3.0\n'
+                  '• FSRS-4.5 en jours uniquement (stabilité, difficulté, rétention, plafond paramétrable)\n'
+                  '• Inspecteur FSRS par carte dans chaque paquet (détails, échéance, Reset FSRS)\n'
+                  '• Swipes configurables dans les Réglages (défaut : → Je sais, ← Trop dur, ↑ Trop facile, ↓ À revoir)\n'
+                  '• Migrations Zéro-Perte v4 : paramètres & historique 100% préservés à la mise à jour\n'
+                  '• FlipCard3D sans spoiler, inversion Recto ↔ Verso sans duplication CSV & limites quotidiennes\n'
+                  '• Time Attack, Duel Boss RPG & Stats 📊 avec heatmap GitHub',
                   style: TextStyle(color: Catppuccin.subtext, fontSize: 13, height: 1.5),
                 ),
               ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSwipeMappingRow(
+    BuildContext context,
+    SettingsProvider settings,
+    SwipeDirection dir,
+  ) {
+    final currentRating = settings.swipeMapping.ratingFor(dir);
+    final accent = SwipeMapping.ratingColor(currentRating);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: Catppuccin.crust,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: accent.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: Catppuccin.surface0,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Text(
+              SwipeMapping.arrowForDirection(dir),
+              style: const TextStyle(
+                color: Catppuccin.sky,
+                fontSize: 16,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              SwipeMapping.directionLabel(dir),
+              style: const TextStyle(
+                color: Catppuccin.text,
+                fontWeight: FontWeight.bold,
+                fontSize: 14,
+              ),
+            ),
+          ),
+          DropdownButtonHideUnderline(
+            child: DropdownButton<int>(
+              value: currentRating,
+              dropdownColor: Catppuccin.mantle,
+              style: TextStyle(
+                color: accent,
+                fontWeight: FontWeight.w900,
+                fontSize: 13,
+              ),
+              items: [
+                for (int r = 1; r <= 4; r++)
+                  DropdownMenuItem<int>(
+                    value: r,
+                    child: Text(
+                      '${SwipeMapping.ratingEmoji(r)} ${SwipeMapping.ratingLabel(r)}',
+                      style: TextStyle(
+                        color: SwipeMapping.ratingColor(r),
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+              ],
+              onChanged: (newRating) {
+                if (newRating != null) {
+                  HapticFeedback.selectionClick();
+                  settings.assignSwipeDirection(dir, newRating);
+                }
+              },
             ),
           ),
         ],

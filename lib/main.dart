@@ -30,7 +30,7 @@ void main() async {
   if (kIsWeb) {
     try {
       if (Uri.base.queryParameters['demo'] == 'true') {
-        final d1 = await storage.createDeck('Maths (Trigo) 📐', mode: FsrsMode.intensiveMinutes);
+        final d1 = await storage.createDeck('Maths (Trigo) 📐', mode: FsrsMode.longTermDays);
         final d2 = await storage.createDeck('Japonais (Kanji) 🇯🇵', mode: FsrsMode.longTermDays);
         final d3 = await storage.createDeck('Physique ⚡', mode: FsrsMode.longTermDays);
 
@@ -97,11 +97,11 @@ void main() async {
         reviewProvider.initSession(cards: cards.isNotEmpty ? cards : [
           Flashcard()..front = 'cos(π / 2)'..back = '0'..dueDate = DateTime.now(),
         ]);
-        homeWidget = const ReviewScreen(isIntensiveMinutes: true);
+        homeWidget = const ReviewScreen();
       } else if (screen == 'qcm') {
         final cards = await storage.getAllCards();
         reviewProvider.initSession(cards: cards);
-        homeWidget = QcmScreen(poolCards: cards, isIntensiveMinutes: true);
+        homeWidget = QcmScreen(poolCards: cards);
       } else if (screen == 'decks') {
         homeWidget = const MainNavigationScreen(initialIndex: 1);
       } else if (screen == 'stats') {

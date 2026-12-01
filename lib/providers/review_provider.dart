@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import '../models/deck.dart';
 import '../models/flashcard.dart';
 import '../models/review_item.dart';
+import '../models/review_log.dart';
 import '../services/fsrs_service.dart';
 import '../services/storage_service.dart';
 import 'deck_provider.dart';
@@ -281,11 +282,22 @@ class ReviewProvider with ChangeNotifier {
     notifyListeners();
   }
 
+  static double _elapsedDaysForLog(Flashcard card, DateTime ref) {
+    final prevLast = card.lastReviewed;
+    if (prevLast == null) return 0.0;
+    final today = DateTime(ref.year, ref.month, ref.day);
+    final lastDay = DateTime(prevLast.year, prevLast.month, prevLast.day);
+    final diff = today.difference(lastDay).inDays;
+    return diff < 0 ? 0.0 : diff.toDouble();
+  }
+
   /// Note la carte courante et applique l'algorithme FSRS-4.5 en jours
   FsrsResult? rateCurrentCard({
     required int rating,
     double desiredRetention = 0.90,
     int maxIntervalDays = 365,
+    List<double>? fsrsWeights,
+    String source = 'review',
     StorageService? storage,
     StreakProvider? streakProvider,
     StatsProvider? statsProvider,
@@ -296,6 +308,9 @@ class ReviewProvider with ChangeNotifier {
     final card = item.card;
     final ref = now ?? DateTime.now();
     final wasNewCard = card.reps == 0;
+    final prevReps = card.reps;
+    final elapsedDays = _elapsedDaysForLog(card, ref);
+    final deckName = card.deck.value?.name ?? 'default';
 
     final result = FsrsService.calculateNextReview(
       reps: card.reps,
@@ -308,6 +323,7 @@ class ReviewProvider with ChangeNotifier {
       rating: rating,
       desiredRetention: desiredRetention,
       maxIntervalDays: maxIntervalDays,
+      weights: fsrsWeights,
       referenceTime: ref,
     );
 
@@ -330,6 +346,16 @@ class ReviewProvider with ChangeNotifier {
     }
 
     storage?.saveCard(card);
+    storage?.appendReviewLog(
+      ReviewLogEntry(
+        cardKey: StorageService.buildCardKey(deckName, card.front),
+        timestampMs: ref.toUtc().millisecondsSinceEpoch,
+        rating: rating.clamp(1, 4),
+        elapsedDays: elapsedDays,
+        prevReps: prevReps,
+        source: source,
+      ),
+    );
     streakProvider?.recordReview(nowOverride: ref);
     statsProvider?.recordReview(
       rating: rating,
@@ -349,6 +375,7 @@ class ReviewProvider with ChangeNotifier {
     required int rating,
     double desiredRetention = 0.90,
     int maxIntervalDays = 365,
+    List<double>? fsrsWeights,
     StorageService? storage,
     StreakProvider? streakProvider,
     StatsProvider? statsProvider,
@@ -358,6 +385,9 @@ class ReviewProvider with ChangeNotifier {
     if (item == null) return null;
     final card = item.card;
     final ref = now ?? DateTime.now();
+    final prevReps = card.reps;
+    final elapsedDays = _elapsedDaysForLog(card, ref);
+    final deckName = card.deck.value?.name ?? 'default';
 
     FsrsResult result;
 
@@ -374,6 +404,7 @@ class ReviewProvider with ChangeNotifier {
         rating: 1,
         desiredRetention: desiredRetention,
         maxIntervalDays: maxIntervalDays,
+        weights: fsrsWeights,
         referenceTime: ref,
       );
       card.reps = result.reps;
@@ -406,6 +437,7 @@ class ReviewProvider with ChangeNotifier {
           rating: rating,
           desiredRetention: desiredRetention,
           maxIntervalDays: maxIntervalDays,
+          weights: fsrsWeights,
           referenceTime: ref,
         );
         card.reps = result.reps;
@@ -438,6 +470,16 @@ class ReviewProvider with ChangeNotifier {
     }
 
     storage?.saveCard(card);
+    storage?.appendReviewLog(
+      ReviewLogEntry(
+        cardKey: StorageService.buildCardKey(deckName, card.front),
+        timestampMs: ref.toUtc().millisecondsSinceEpoch,
+        rating: rating.clamp(1, 4),
+        elapsedDays: elapsedDays,
+        prevReps: prevReps,
+        source: 'boss',
+      ),
+    );
     streakProvider?.recordReview(nowOverride: ref);
     if (isBossDefeated) {
       statsProvider?.recordBossVictory(nowOverride: ref);
@@ -514,6 +556,7 @@ class ReviewProvider with ChangeNotifier {
     required String selectedAnswer,
     double desiredRetention = 0.90,
     int maxIntervalDays = 365,
+    List<double>? fsrsWeights,
     StorageService? storage,
   }) {
     final item = currentItem;
@@ -526,6 +569,8 @@ class ReviewProvider with ChangeNotifier {
       rating: rating,
       desiredRetention: desiredRetention,
       maxIntervalDays: maxIntervalDays,
+      fsrsWeights: fsrsWeights,
+      source: 'qcm',
       storage: storage,
     );
 

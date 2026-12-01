@@ -3,12 +3,19 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/review_item.dart';
+import '../models/review_log.dart';
 import '../models/swipe_mapping.dart';
+import '../services/fsrs_optimizer_service.dart';
+import '../services/fsrs_service.dart';
 
 class SettingsProvider with ChangeNotifier {
   final String? customDirectoryPath;
+  final bool enablePersistence;
 
-  SettingsProvider({this.customDirectoryPath});
+  SettingsProvider({
+    this.customDirectoryPath,
+    this.enablePersistence = true,
+  });
 
   double _desiredRetention = 0.90; // Valeur par défaut standard FSRS (90%)
   double _qcmGoodAnswerDuration = 1.0; // Durée d'affichage de la bonne réponse en secondes
@@ -18,6 +25,10 @@ class SettingsProvider with ChangeNotifier {
   CardDirectionMode _cardDirectionMode = CardDirectionMode.normal;
   int _maxIntervalDays = 365; // Plafond d'intervalle FSRS en jours (30..3650)
   SwipeMapping _swipeMapping = SwipeMapping.defaults;
+  List<double> _fsrsWeights = List<double>.from(FsrsService.defaultWeights);
+  bool _autoOptimizeFsrs = true;
+  String? _lastAutoOptimizeSundayKey;
+  FsrsOptimizationReport? _lastOptimizationReport;
 
   double get desiredRetention => _desiredRetention;
   int get desiredRetentionPercent => (_desiredRetention * 100).round();
@@ -28,8 +39,21 @@ class SettingsProvider with ChangeNotifier {
   CardDirectionMode get cardDirectionMode => _cardDirectionMode;
   int get maxIntervalDays => _maxIntervalDays;
   SwipeMapping get swipeMapping => _swipeMapping;
+  List<double> get fsrsWeights => List<double>.unmodifiable(_fsrsWeights);
+  bool get hasCustomFsrsWeights {
+    for (int i = 0; i < 17; i++) {
+      if ((_fsrsWeights[i] - FsrsService.defaultWeights[i]).abs() > 1e-4) {
+        return true;
+      }
+    }
+    return false;
+  }
+  bool get autoOptimizeFsrs => _autoOptimizeFsrs;
+  String? get lastAutoOptimizeSundayKey => _lastAutoOptimizeSundayKey;
+  FsrsOptimizationReport? get lastOptimizationReport => _lastOptimizationReport;
 
   Future<String?> _resolveDirPath() async {
+    if (!enablePersistence) return null;
     if (customDirectoryPath != null) return customDirectoryPath;
     if (kIsWeb) return null;
     try {
@@ -64,6 +88,12 @@ class SettingsProvider with ChangeNotifier {
       'cardDirectionMode': _cardDirectionMode.storageName,
       'maxIntervalDays': _maxIntervalDays,
       'swipeMapping': _swipeMapping.toJson(),
+      'fsrsWeights': _fsrsWeights,
+      'autoOptimizeFsrs': _autoOptimizeFsrs,
+      if (_lastAutoOptimizeSundayKey != null)
+        'lastAutoOptimizeSundayKey': _lastAutoOptimizeSundayKey,
+      if (_lastOptimizationReport != null)
+        'lastOptimizationReport': _lastOptimizationReport!.toJson(),
       'updatedAt': DateTime.now().toIso8601String(),
     };
   }
@@ -103,6 +133,25 @@ class SettingsProvider with ChangeNotifier {
     }
     if (data.containsKey('swipeMapping') && data['swipeMapping'] is Map) {
       _swipeMapping = SwipeMapping.fromJson(data['swipeMapping']);
+    }
+    if (data.containsKey('fsrsWeights') && data['fsrsWeights'] is List) {
+      final raw = (data['fsrsWeights'] as List)
+          .whereType<num>()
+          .map((e) => e.toDouble())
+          .toList();
+      _fsrsWeights = List<double>.from(FsrsService.normalizeWeights(raw));
+    }
+    if (data.containsKey('autoOptimizeFsrs') && data['autoOptimizeFsrs'] is bool) {
+      _autoOptimizeFsrs = data['autoOptimizeFsrs'] as bool;
+    }
+    if (data.containsKey('lastAutoOptimizeSundayKey') &&
+        data['lastAutoOptimizeSundayKey'] is String) {
+      _lastAutoOptimizeSundayKey = data['lastAutoOptimizeSundayKey'] as String;
+    }
+    if (data.containsKey('lastOptimizationReport') &&
+        data['lastOptimizationReport'] is Map) {
+      _lastOptimizationReport =
+          FsrsOptimizationReport.fromJson(data['lastOptimizationReport']);
     }
 
     notifyListeners();
@@ -187,6 +236,85 @@ class SettingsProvider with ChangeNotifier {
   /// Réinitialise les gestes de swipe aux valeurs par défaut (v1.3.0)
   Future<void> resetSwipeMapping() async {
     await setSwipeMapping(SwipeMapping.defaults);
+  }
+
+  /// Active ou désactive l'auto-optimisation FSRS automatique du dimanche
+  Future<void> setAutoOptimizeFsrs(bool enabled) async {
+    if (_autoOptimizeFsrs == enabled) return;
+    _autoOptimizeFsrs = enabled;
+    notifyListeners();
+    await _saveSettings();
+  }
+
+  /// Enregistre le rapport d'optimisation et applique les nouveaux poids si Log-Loss améliorée
+  Future<void> applyOptimizationReport(
+    FsrsOptimizationReport report, {
+    String? sundayKey,
+  }) async {
+    if (report.improved && report.weights.length == 17) {
+      _fsrsWeights = List<double>.from(FsrsService.normalizeWeights(report.weights));
+    }
+    _lastOptimizationReport = report;
+    if (sundayKey != null) {
+      _lastAutoOptimizeSundayKey = sundayKey;
+    }
+    notifyListeners();
+    await _saveSettings();
+  }
+
+  /// Réinitialise les 17 poids FSRS-4.5 aux valeurs standards par défaut
+  Future<void> resetFsrsWeights() async {
+    _fsrsWeights = List<double>.from(FsrsService.defaultWeights);
+    _lastOptimizationReport = null;
+    notifyListeners();
+    await _saveSettings();
+  }
+
+  /// Retourne la clé `YYYY-MM-DD` du dimanche le plus récent pour une date locale donnée.
+  static String sundayKeyForDate(DateTime date) {
+    final today = DateTime(date.year, date.month, date.day);
+    final daysSinceSunday = today.weekday % 7; // Dimanche=7 -> 0, Lundi=1 -> 1...
+    final sunday = DateTime(today.year, today.month, today.day - daysSinceSunday);
+    final y = sunday.year.toString().padLeft(4, '0');
+    final m = sunday.month.toString().padLeft(2, '0');
+    final d = sunday.day.toString().padLeft(2, '0');
+    return '$y-$m-$d';
+  }
+
+  /// Détermine si l'auto-optimisation du dimanche doit s'exécuter maintenant
+  /// (soit le dimanche, soit en rattrapage à la prochaine réouverture si un dimanche a été manqué).
+  bool shouldRunSundayAutoOptimization({
+    DateTime? now,
+    required int totalReviews,
+    required int multiDayTransitions,
+    DateTime? firstReviewLogDate,
+  }) {
+    if (!_autoOptimizeFsrs) return false;
+    if (totalReviews < FsrsOptimizerService.minTotalReviews ||
+        multiDayTransitions < FsrsOptimizerService.minMultiDayTransitions) {
+      return false;
+    }
+
+    final ref = now ?? DateTime.now();
+    final today = DateTime(ref.year, ref.month, ref.day);
+    final targetSundayKey = sundayKeyForDate(today);
+
+    if (_lastAutoOptimizeSundayKey != null) {
+      return targetSundayKey.compareTo(_lastAutoOptimizeSundayKey!) > 0;
+    }
+
+    // Premier run : déclenche si aujourd'hui est dimanche, OU si le 1er log est antérieur au dimanche le plus récent (rattrapage)
+    if (today.weekday == DateTime.sunday) return true;
+    if (firstReviewLogDate == null) return false;
+
+    final daysSinceSunday = today.weekday % 7;
+    final mostRecentSunday = DateTime(today.year, today.month, today.day - daysSinceSunday);
+    final firstDay = DateTime(
+      firstReviewLogDate.year,
+      firstReviewLogDate.month,
+      firstReviewLogDate.day,
+    );
+    return firstDay.isBefore(mostRecentSunday);
   }
 
   Future<void> _saveSettings() async {

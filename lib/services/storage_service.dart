@@ -6,6 +6,8 @@ import 'package:path_provider/path_provider.dart';
 import '../models/daily_stats.dart';
 import '../models/deck.dart';
 import '../models/flashcard.dart';
+import '../models/review_log.dart';
+import 'fsrs_optimizer_service.dart';
 import 'fsrs_service.dart';
 
 class _PersistedCardStats {
@@ -76,7 +78,8 @@ class _BackupCandidate {
 }
 
 class StorageService {
-  static const int currentSchemaVersion = 4;
+  static const int currentSchemaVersion = 5;
+  static const int maxReviewLogsStored = 50000;
   static const String _downloadMirrorDir = '/storage/emulated/0/Download/KawaiiFlashcards';
 
   Isar? _isar;
@@ -91,6 +94,9 @@ class StorageService {
   // Sidecar mémoire pour échecs + état FSRS (clé: "<deckNameLower>::<frontTrim>")
   final Map<String, _PersistedCardStats> _cardStatsSidecar = {};
 
+  // Sidecar mémoire pour le journal de révisions (optimiseur FSRS Anki)
+  final List<ReviewLogEntry> _reviewLogs = [];
+
   // Queue d'écriture sérialisée et coalescente pour éviter toute race condition sur .tmp
   Future<void>? _mirrorInFlight;
   bool _hasQueuedMirrorWrite = false;
@@ -98,6 +104,9 @@ class StorageService {
 
   Future<void>? _cardStatsSaveInFlight;
   bool _hasQueuedCardStatsSave = false;
+
+  Future<void>? _reviewLogsSaveInFlight;
+  bool _hasQueuedReviewLogsSave = false;
 
   MirrorHealthStatus _mirrorHealth = const MirrorHealthStatus();
   MirrorHealthStatus get mirrorHealth => _mirrorHealth;
@@ -132,7 +141,11 @@ class StorageService {
   Future<void> loadCardStatsForTest(String path) =>
       _loadCardStatsSidecar(path);
 
-  /// Initialise l'instance Isar avec garde pré-migration, sécurité de verrou et miroir JSON v4
+  @visibleForTesting
+  Future<void> loadReviewLogsForTest(String path) =>
+      _loadReviewLogsSidecar(path);
+
+  /// Initialise l'instance Isar avec garde pré-migration, sécurité de verrou et miroir JSON v5
   Future<void> init({String? customPath}) async {
     if (kIsWeb) {
       return;
@@ -153,6 +166,7 @@ class StorageService {
     _storageDirectoryPath = path;
 
     await _loadCardStatsSidecar(path);
+    await _loadReviewLogsSidecar(path);
     await _runPreMigrationSnapshotIfNeeded(path);
 
     if (Isar.instanceNames.contains('default')) {
@@ -519,6 +533,92 @@ class StorageService {
   static String _cardStatsKey(String deckName, String front) =>
       '${deckName.trim().toLowerCase()}::${front.trim()}';
 
+  static String buildCardKey(String deckName, String front) =>
+      _cardStatsKey(deckName, front);
+
+  List<ReviewLogEntry> get reviewLogs => List.unmodifiable(_reviewLogs);
+  int get reviewLogCount => _reviewLogs.length;
+  int get multiDayTransitionCount =>
+      FsrsOptimizerService.countMultiDayTransitions(_reviewLogs);
+  DateTime? get firstReviewLogDate {
+    if (_reviewLogs.isEmpty) return null;
+    int minTs = _reviewLogs.first.timestampMs;
+    for (final e in _reviewLogs) {
+      if (e.timestampMs < minTs) minTs = e.timestampMs;
+    }
+    return DateTime.fromMillisecondsSinceEpoch(minTs);
+  }
+
+  Future<void> _loadReviewLogsSidecar(String path) async {
+    try {
+      final file = File('$path/review_logs.json');
+      if (!await file.exists()) return;
+      final content = await file.readAsString();
+      if (content.trim().isEmpty) return;
+      final parsed = jsonDecode(content);
+      if (parsed is List) {
+        _reviewLogs.clear();
+        for (final item in parsed) {
+          final entry = ReviewLogEntry.fromJson(item);
+          if (entry != null) {
+            _reviewLogs.add(entry);
+          }
+        }
+        _reviewLogs.sort((a, b) => a.timestampMs.compareTo(b.timestampMs));
+        if (_reviewLogs.length > maxReviewLogsStored) {
+          _reviewLogs.removeRange(0, _reviewLogs.length - maxReviewLogsStored);
+        }
+      }
+    } catch (e) {
+      debugPrint('Erreur lecture review_logs.json: $e');
+    }
+  }
+
+  Future<void> _saveReviewLogsSidecar() async {
+    final path = _storageDirectoryPath;
+    if (kIsWeb || path == null) return;
+    _hasQueuedReviewLogsSave = true;
+    if (_reviewLogsSaveInFlight != null) {
+      return _reviewLogsSaveInFlight!;
+    }
+    _reviewLogsSaveInFlight = _drainReviewLogsQueue();
+    return _reviewLogsSaveInFlight!;
+  }
+
+  Future<void> _drainReviewLogsQueue() async {
+    try {
+      while (_hasQueuedReviewLogsSave) {
+        _hasQueuedReviewLogsSave = false;
+        final path = _storageDirectoryPath;
+        if (kIsWeb || path == null) break;
+        try {
+          if (!await Directory(path).exists()) continue;
+          final snapshot = List<Map<String, dynamic>>.generate(
+            _reviewLogs.length,
+            (i) => _reviewLogs[i].toJson(),
+          );
+          final tmp = File('$path/review_logs.json.tmp');
+          final target = File('$path/review_logs.json');
+          await tmp.writeAsString(jsonEncode(snapshot), flush: true);
+          await tmp.rename(target.path);
+        } catch (e) {
+          debugPrint('Erreur écriture review_logs.json: $e');
+        }
+      }
+    } finally {
+      _reviewLogsSaveInFlight = null;
+    }
+  }
+
+  /// Ajoute une révision au journal persistant pour l'optimiseur FSRS-4.5.
+  Future<void> appendReviewLog(ReviewLogEntry entry) async {
+    _reviewLogs.add(entry);
+    if (_reviewLogs.length > maxReviewLogsStored) {
+      _reviewLogs.removeRange(0, _reviewLogs.length - maxReviewLogsStored);
+    }
+    await _saveReviewLogsSidecar();
+  }
+
   Future<void> _loadCardStatsSidecar(String path) async {
     try {
       final file = File('$path/card_stats.json');
@@ -683,6 +783,7 @@ class StorageService {
       for (final d in _webDecks) {
         final isMin = d.mode == FsrsMode.intensiveMinutes;
         for (final c in d.webCards) {
+          c.deck.value ??= d;
           _hydrateCardStats(c, deckName: d.name, isLegacyMinutes: isMin);
         }
       }
@@ -694,6 +795,7 @@ class StorageService {
         await deck.cards.load();
         final isMin = deck.mode == FsrsMode.intensiveMinutes;
         for (final c in deck.cards) {
+          c.deck.value ??= deck;
           _hydrateCardStats(c, deckName: deck.name, isLegacyMinutes: isMin);
         }
       }
@@ -853,6 +955,7 @@ class StorageService {
     await deck.cards.load();
     final isMin = deck.mode == FsrsMode.intensiveMinutes;
     for (final c in deck.cards) {
+      c.deck.value ??= deck;
       _hydrateCardStats(c, deckName: deck.name, isLegacyMinutes: isMin);
     }
     return deck.cards.toList();
@@ -913,7 +1016,9 @@ class StorageService {
 
     await _isar!.writeTxn(() async {
       await _isar!.flashcards.put(card);
-      await card.deck.save();
+      if (card.deck.value != null) {
+        await card.deck.save();
+      }
     });
     await card.deck.load();
     _syncCardStatsToMemory(card, deckName: card.deck.value?.name);
@@ -1138,18 +1243,20 @@ class StorageService {
 
     final Map<String, dynamic> root = {
       'app': 'Kawaii Flashcards',
-      'version': 4,
+      'version': 5,
       'exportedAt': DateTime.now().toIso8601String(),
       'settings': ?finalSettings,
       'streak': ?finalStreak,
       'dailyStats': ?finalStats,
       'decks': decksData,
+      if (_reviewLogs.isNotEmpty)
+        'reviewLogs': _reviewLogs.map((e) => e.toJson()).toList(),
     };
 
     return const JsonEncoder.withIndent('  ').convert(root);
   }
 
-  /// Importe une sauvegarde JSON (v1, v2 ou v3) avec Fusion Intelligente Systématique
+  /// Importe une sauvegarde JSON (v1, v2, v3, v4 ou v5) avec Fusion Intelligente Systématique
   Future<Map<String, int>> importFullBackupJson(
     String jsonStr, {
     void Function(Map<String, dynamic> streakData)? onStreakImport,
@@ -1196,6 +1303,25 @@ class StorageService {
       onStatsImport?.call(stMap);
       if (_storageDirectoryPath != null) {
         await _mergeAndSaveDailyStatsOnDisk(_storageDirectoryPath!, stMap);
+      }
+    }
+
+    if (parsed['reviewLogs'] is List) {
+      final existingKeys = _reviewLogs.map((e) => e.dedupKey).toSet();
+      bool addedAnyLog = false;
+      for (final raw in parsed['reviewLogs'] as List) {
+        final entry = ReviewLogEntry.fromJson(raw);
+        if (entry != null && existingKeys.add(entry.dedupKey)) {
+          _reviewLogs.add(entry);
+          addedAnyLog = true;
+        }
+      }
+      if (addedAnyLog) {
+        _reviewLogs.sort((a, b) => a.timestampMs.compareTo(b.timestampMs));
+        if (_reviewLogs.length > maxReviewLogsStored) {
+          _reviewLogs.removeRange(0, _reviewLogs.length - maxReviewLogsStored);
+        }
+        await _saveReviewLogsSidecar();
       }
     }
 

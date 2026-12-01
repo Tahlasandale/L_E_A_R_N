@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../models/flashcard.dart';
 import '../models/review_item.dart';
+import '../models/review_log.dart';
 import '../providers/deck_provider.dart';
 import '../providers/settings_provider.dart';
 import '../providers/stats_provider.dart';
@@ -187,6 +188,16 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
     final now = DateTime.now();
     final isCorrect = choice.trim() == _correctAnswer;
     final wasNewCard = card.reps == 0;
+    final prevReps = card.reps;
+    final prevLast = card.lastReviewed;
+    double elapsedDays = 0.0;
+    if (prevLast != null) {
+      final today = DateTime(now.year, now.month, now.day);
+      final lastDay = DateTime(prevLast.year, prevLast.month, prevLast.day);
+      final diff = today.difference(lastDay).inDays;
+      elapsedDays = diff < 0 ? 0.0 : diff.toDouble();
+    }
+    final deckName = card.deck.value?.name ?? 'default';
     final rating = isCorrect ? 4 : 1;
 
     // Mise à jour FSRS immédiate + streak + stats
@@ -201,6 +212,7 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
       rating: rating,
       desiredRetention: settingsProvider.desiredRetention,
       maxIntervalDays: settingsProvider.maxIntervalDays,
+      weights: settingsProvider.fsrsWeights,
       referenceTime: now,
     );
     card.reps = result.reps;
@@ -216,6 +228,16 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
     }
 
     storage.saveCard(card);
+    storage.appendReviewLog(
+      ReviewLogEntry(
+        cardKey: StorageService.buildCardKey(deckName, card.front),
+        timestampMs: now.toUtc().millisecondsSinceEpoch,
+        rating: rating,
+        elapsedDays: elapsedDays,
+        prevReps: prevReps,
+        source: 'time_attack',
+      ),
+    );
     streakProvider.recordReview(nowOverride: now);
     statsProvider.recordReview(rating: rating, wasNewCard: wasNewCard, nowOverride: now);
 

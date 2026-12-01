@@ -50,6 +50,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
         rating: rating,
         desiredRetention: settingsProvider.desiredRetention,
         maxIntervalDays: settingsProvider.maxIntervalDays,
+        fsrsWeights: settingsProvider.fsrsWeights,
         storage: storage,
         streakProvider: streakProvider,
         statsProvider: statsProvider,
@@ -75,6 +76,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
       rating: rating,
       desiredRetention: settingsProvider.desiredRetention,
       maxIntervalDays: settingsProvider.maxIntervalDays,
+      fsrsWeights: settingsProvider.fsrsWeights,
       storage: storage,
       streakProvider: streakProvider,
       statsProvider: statsProvider,
@@ -620,6 +622,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
                       item.card,
                       desiredRetention: settingsProvider.desiredRetention,
                       maxIntervalDays: settingsProvider.maxIntervalDays,
+                      weights: settingsProvider.fsrsWeights,
                     );
                     return AnimatedOpacity(
                       duration: const Duration(milliseconds: 220),

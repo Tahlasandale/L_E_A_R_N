@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../models/flashcard.dart';
 import '../models/review_item.dart';
+import '../models/review_log.dart';
 import '../providers/deck_provider.dart';
 import '../providers/review_provider.dart';
 import '../providers/settings_provider.dart';
@@ -119,6 +120,7 @@ class _QcmScreenState extends State<QcmScreen> {
     final rating = isCorrect ? 4 : 1;
     final desiredRetention = settingsProvider.desiredRetention;
     final maxIntervalDays = settingsProvider.maxIntervalDays;
+    final fsrsWeights = settingsProvider.fsrsWeights;
     final card = item.card;
     final wasNewCard = card.reps == 0;
 
@@ -127,6 +129,8 @@ class _QcmScreenState extends State<QcmScreen> {
         rating: rating,
         desiredRetention: desiredRetention,
         maxIntervalDays: maxIntervalDays,
+        fsrsWeights: fsrsWeights,
+        source: 'qcm',
         storage: storage,
         streakProvider: streakProvider,
         statsProvider: statsProvider,
@@ -136,6 +140,17 @@ class _QcmScreenState extends State<QcmScreen> {
     // Sauvegarde sécurisée si le widget est démonté pendant la transition (sans notifyListeners)
     _pendingDisposePersist = () {
       final now = DateTime.now();
+      final prevReps = card.reps;
+      final prevLast = card.lastReviewed;
+      double elapsedDays = 0.0;
+      if (prevLast != null) {
+        final today = DateTime(now.year, now.month, now.day);
+        final lastDay = DateTime(prevLast.year, prevLast.month, prevLast.day);
+        final diff = today.difference(lastDay).inDays;
+        elapsedDays = diff < 0 ? 0.0 : diff.toDouble();
+      }
+      final deckName = card.deck.value?.name ?? 'default';
+
       final res = FsrsService.calculateNextReview(
         reps: card.reps,
         interval: card.interval,
@@ -147,6 +162,7 @@ class _QcmScreenState extends State<QcmScreen> {
         rating: rating,
         desiredRetention: desiredRetention,
         maxIntervalDays: maxIntervalDays,
+        weights: fsrsWeights,
         referenceTime: now,
       );
       card.reps = res.reps;
@@ -159,6 +175,16 @@ class _QcmScreenState extends State<QcmScreen> {
       card.lastReviewed = now;
       if (rating == 1) card.recordFail(now: now);
       storage.saveCard(card);
+      storage.appendReviewLog(
+        ReviewLogEntry(
+          cardKey: StorageService.buildCardKey(deckName, card.front),
+          timestampMs: now.toUtc().millisecondsSinceEpoch,
+          rating: rating,
+          elapsedDays: elapsedDays,
+          prevReps: prevReps,
+          source: 'qcm',
+        ),
+      );
       streakProvider.recordReview(nowOverride: now);
       statsProvider?.recordReview(rating: rating, wasNewCard: wasNewCard, nowOverride: now);
     };

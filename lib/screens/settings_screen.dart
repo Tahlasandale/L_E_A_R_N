@@ -9,13 +9,21 @@ import '../providers/settings_provider.dart';
 import '../providers/stats_provider.dart';
 import '../providers/streak_provider.dart';
 import '../services/file_saver/file_saver.dart';
+import '../services/fsrs_optimizer_service.dart';
 import '../services/notification_service.dart';
 import '../services/storage_service.dart';
 import '../theme/catppuccin.dart';
 import '../widgets/kawaii_button.dart';
 
-class SettingsScreen extends StatelessWidget {
+class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  bool _isOptimizing = false;
 
   Widget _buildPresetChip(BuildContext context, SettingsProvider settings, double value, String label) {
     final isSelected = (settings.desiredRetention - value).abs() < 0.01;
@@ -522,6 +530,248 @@ class SettingsScreen extends StatelessWidget {
           ),
           const SizedBox(height: 24),
 
+          // --- AUTO-OPTIMISATION FSRS (STYLE ANKI) ---
+          Consumer<SettingsProvider>(
+            builder: (context, settingsProvider, _) {
+              final totalLogs = storage.reviewLogCount;
+              final multiDayLogs = storage.multiDayTransitionCount;
+              final canOptimize = totalLogs >= FsrsOptimizerService.minTotalReviews &&
+                  multiDayLogs >= FsrsOptimizerService.minMultiDayTransitions;
+              final isCustom = settingsProvider.hasCustomFsrsWeights;
+              final report = settingsProvider.lastOptimizationReport;
+              final progressRatio = ((totalLogs / FsrsOptimizerService.minTotalReviews)
+                      .clamp(0.0, 1.0) *
+                  0.5) +
+                  ((multiDayLogs / FsrsOptimizerService.minMultiDayTransitions)
+                      .clamp(0.0, 1.0) *
+                      0.5);
+
+              return Container(
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  color: Catppuccin.mantle,
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(color: Catppuccin.surface0, width: 2.5),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Text('🧬', style: TextStyle(fontSize: 24)),
+                        const SizedBox(width: 10),
+                        const Expanded(
+                          child: Text(
+                            'Auto-Optimisation FSRS (Anki)',
+                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Catppuccin.text),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: (isCustom ? Catppuccin.green : Catppuccin.overlay).withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: isCustom ? Catppuccin.green : Catppuccin.overlay,
+                              width: 1.5,
+                            ),
+                          ),
+                          child: Text(
+                            isCustom ? 'Personnalisé ✨' : 'Par défaut',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.bold,
+                              color: isCustom ? Catppuccin.green : Catppuccin.overlay,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'Adapte les 17 poids FSRS-4.5 à ta courbe d\'oubli réelle pour tes prochaines révisions, sans modifier tes cartes en cours.',
+                      style: TextStyle(color: Catppuccin.subtext, fontSize: 13, height: 1.4),
+                    ),
+                    const SizedBox(height: 14),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Catppuccin.crust,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: Catppuccin.surface0),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  '$totalLogs / ${FsrsOptimizerService.minTotalReviews} révisions • $multiDayLogs / ${FsrsOptimizerService.minMultiDayTransitions} multi-jours',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.bold,
+                                    color: canOptimize ? Catppuccin.green : Catppuccin.sky,
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                canOptimize ? 'Prêt ✅' : 'Collecte...',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: canOptimize ? Catppuccin.green : Catppuccin.overlay,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(6),
+                            child: LinearProgressIndicator(
+                              value: progressRatio,
+                              minHeight: 7,
+                              backgroundColor: Catppuccin.surface0,
+                              valueColor: AlwaysStoppedAnimation<Color>(
+                                canOptimize ? Catppuccin.green : Catppuccin.sky,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Auto-optimisation chaque dimanche',
+                                style: TextStyle(color: Catppuccin.text, fontWeight: FontWeight.bold, fontSize: 14),
+                              ),
+                              SizedBox(height: 3),
+                              Text(
+                                'S\'exécute en arrière-plan le dimanche, ou à la prochaine réouverture si manqué.',
+                                style: TextStyle(color: Catppuccin.overlay, fontSize: 12),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Switch(
+                          value: settingsProvider.autoOptimizeFsrs,
+                          activeThumbColor: Catppuccin.green,
+                          onChanged: (val) {
+                            HapticFeedback.selectionClick();
+                            settingsProvider.setAutoOptimizeFsrs(val);
+                          },
+                        ),
+                      ],
+                    ),
+                    if (report != null) ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: Catppuccin.surface0.withValues(alpha: 0.35),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: (report.improved ? Catppuccin.green : Catppuccin.sky).withValues(alpha: 0.45),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Dernière analyse (${report.ranAt.day.toString().padLeft(2, '0')}/${report.ranAt.month.toString().padLeft(2, '0')}/${report.ranAt.year}) — ${report.totalReviewsAnalyzed} révisions',
+                              style: const TextStyle(color: Catppuccin.text, fontWeight: FontWeight.bold, fontSize: 12),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Log-Loss : ${report.logLossBefore.toStringAsFixed(3)} → ${report.logLossAfter.toStringAsFixed(3)}   •   RMSE : ${(report.rmseBefore * 100).toStringAsFixed(1)}% → ${(report.rmseAfter * 100).toStringAsFixed(1)}%',
+                              style: TextStyle(
+                                color: report.improved ? Catppuccin.green : Catppuccin.subtext,
+                                fontWeight: FontWeight.w700,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 16),
+                    SizedBox(
+                      width: double.infinity,
+                      child: KawaiiButton(
+                        height: 48,
+                        onPressed: _isOptimizing
+                            ? () {}
+                            : () => _handleManualOptimize(context, storage, settingsProvider),
+                        child: _isOptimizing
+                            ? const SizedBox(
+                                width: 22,
+                                height: 22,
+                                child: CircularProgressIndicator(strokeWidth: 2.5, color: Catppuccin.crust),
+                              )
+                            : const Text('Optimiser maintenant ⚡'),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () => _showWeightsDialog(context, settingsProvider.fsrsWeights),
+                            icon: const Icon(Icons.tune_rounded, size: 17, color: Catppuccin.sky),
+                            label: const Text('Voir les 17 poids', style: TextStyle(color: Catppuccin.sky, fontSize: 12.5)),
+                            style: OutlinedButton.styleFrom(
+                              side: const BorderSide(color: Catppuccin.sky, width: 1.5),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: (isCustom || report != null)
+                                ? () => _confirmResetWeights(context, settingsProvider)
+                                : null,
+                            icon: Icon(
+                              Icons.restart_alt,
+                              size: 17,
+                              color: (isCustom || report != null) ? Catppuccin.red : Catppuccin.surface1,
+                            ),
+                            label: Text(
+                              'Réinitialiser',
+                              style: TextStyle(
+                                color: (isCustom || report != null) ? Catppuccin.red : Catppuccin.surface1,
+                                fontSize: 12.5,
+                              ),
+                            ),
+                            style: OutlinedButton.styleFrom(
+                              side: BorderSide(
+                                color: (isCustom || report != null) ? Catppuccin.red : Catppuccin.surface0,
+                                width: 1.5,
+                              ),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 24),
+
           // --- GESTES DE SWIPE CONFIGURABLES ---
           Consumer<SettingsProvider>(
             builder: (context, settingsProvider, _) {
@@ -821,7 +1071,7 @@ class SettingsScreen extends StatelessWidget {
                     SizedBox(width: 10),
                     Expanded(
                       child: Text(
-                        'Sauvegarde & Migrations (JSON v4)',
+                        'Sauvegarde & Migrations (JSON v5)',
                         style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Catppuccin.text),
                       ),
                     ),
@@ -968,11 +1218,12 @@ class SettingsScreen extends StatelessWidget {
                 ),
                 SizedBox(height: 12),
                 Text(
-                  'Kawaii Flashcards v1.3.0\n'
+                  'Kawaii Flashcards v1.4.0\n'
+                  '• Auto-optimisation FSRS-4.5 (style Anki) : bouton manuel + automatique chaque dimanche\n'
                   '• FSRS-4.5 en jours uniquement (stabilité, difficulté, rétention, plafond paramétrable)\n'
                   '• Inspecteur FSRS par carte dans chaque paquet (détails, échéance, Reset FSRS)\n'
                   '• Swipes configurables dans les Réglages (défaut : → Je sais, ← Trop dur, ↑ Trop facile, ↓ À revoir)\n'
-                  '• Migrations Zéro-Perte v4 : paramètres & historique 100% préservés à la mise à jour\n'
+                  '• Migrations Zéro-Perte v5 : paramètres & historique 100% préservés à la mise à jour\n'
                   '• FlipCard3D sans spoiler, inversion Recto ↔ Verso sans duplication CSV & limites quotidiennes\n'
                   '• Time Attack, Duel Boss RPG & Stats 📊 avec heatmap GitHub',
                   style: TextStyle(color: Catppuccin.subtext, fontSize: 13, height: 1.5),
@@ -1060,6 +1311,167 @@ class SettingsScreen extends StatelessWidget {
                 }
               },
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _handleManualOptimize(
+    BuildContext context,
+    StorageService storage,
+    SettingsProvider settingsProvider,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _isOptimizing = true);
+    try {
+      final now = DateTime.now();
+      final outcome = await FsrsOptimizerService.optimizeInBackground(
+        storage.reviewLogs,
+        currentWeights: settingsProvider.fsrsWeights,
+        now: now,
+      );
+
+      if (!mounted) return;
+
+      if (outcome.status == FsrsOptimizationStatus.insufficientData) {
+        messenger.showSnackBar(
+          SnackBar(
+            backgroundColor: Catppuccin.mantle,
+            duration: const Duration(seconds: 4),
+            content: Text(
+              '📊 Pas encore assez de données (${outcome.totalReviews}/${FsrsOptimizerService.minTotalReviews} révisions, ${outcome.multiDayTransitions}/${FsrsOptimizerService.minMultiDayTransitions} multi-jours). Continue à réviser !',
+              style: const TextStyle(color: Catppuccin.peach, fontWeight: FontWeight.bold),
+            ),
+          ),
+        );
+        return;
+      }
+
+      final report = outcome.report!;
+      await settingsProvider.applyOptimizationReport(
+        report,
+        sundayKey: SettingsProvider.sundayKeyForDate(now),
+      );
+      if (!mounted) return;
+
+      messenger.showSnackBar(
+        SnackBar(
+          backgroundColor: Catppuccin.mantle,
+          duration: const Duration(seconds: 4),
+          content: Text(
+            report.improved
+                ? '✨ Poids FSRS optimisés ! Log-Loss ${report.logLossBefore.toStringAsFixed(3)} → ${report.logLossAfter.toStringAsFixed(3)}'
+                : '✅ Tes poids actuels sont déjà optimaux (Log-Loss ${report.logLossAfter.toStringAsFixed(3)}).',
+            style: TextStyle(
+              color: report.improved ? Catppuccin.green : Catppuccin.sky,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isOptimizing = false);
+      }
+    }
+  }
+
+  void _showWeightsDialog(BuildContext context, List<double> weights) {
+    final formatted = [
+      for (int i = 0; i < weights.length; i++)
+        'w${i.toString().padLeft(2, '0')} = ${weights[i].toStringAsFixed(5)}',
+    ].join('\n');
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Catppuccin.mantle,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        title: const Text(
+          'Paramètres FSRS-4.5 (17 poids)',
+          style: TextStyle(color: Catppuccin.sky, fontWeight: FontWeight.bold, fontSize: 17),
+        ),
+        content: SingleChildScrollView(
+          child: Container(
+            width: double.maxFinite,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Catppuccin.crust,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: Catppuccin.surface0),
+            ),
+            child: SelectableText(
+              formatted,
+              style: const TextStyle(
+                color: Catppuccin.text,
+                fontFamily: 'monospace',
+                fontSize: 12.5,
+                height: 1.45,
+              ),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton.icon(
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: weights.map((e) => e.toStringAsFixed(5)).join(', ')));
+              Navigator.pop(ctx);
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  backgroundColor: Catppuccin.mantle,
+                  content: Text('📋 17 poids copiés dans le presse-papiers.', style: TextStyle(color: Catppuccin.sky)),
+                ),
+              );
+            },
+            icon: const Icon(Icons.copy_rounded, size: 16, color: Catppuccin.sky),
+            label: const Text('Copier', style: TextStyle(color: Catppuccin.sky)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Fermer', style: TextStyle(color: Catppuccin.overlay)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _confirmResetWeights(BuildContext context, SettingsProvider settingsProvider) {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: Catppuccin.mantle,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        title: const Text(
+          'Réinitialiser les poids FSRS ?',
+          style: TextStyle(color: Catppuccin.red, fontWeight: FontWeight.bold),
+        ),
+        content: const Text(
+          'Les 17 poids FSRS-4.5 reviendront aux valeurs standards par défaut. Tes cartes et ton historique de révisions sont conservés.',
+          style: TextStyle(color: Catppuccin.subtext, fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Annuler', style: TextStyle(color: Catppuccin.overlay)),
+          ),
+          TextButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              await settingsProvider.resetFsrsWeights();
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    backgroundColor: Catppuccin.mantle,
+                    content: Text(
+                      '🔄 Poids FSRS réinitialisés par défaut.',
+                      style: TextStyle(color: Catppuccin.sky, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                );
+              }
+            },
+            child: const Text('Réinitialiser', style: TextStyle(color: Catppuccin.red, fontWeight: FontWeight.bold)),
           ),
         ],
       ),

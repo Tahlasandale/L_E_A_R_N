@@ -4,6 +4,7 @@ import '../providers/deck_provider.dart';
 import '../providers/settings_provider.dart';
 import '../providers/stats_provider.dart';
 import '../providers/streak_provider.dart';
+import '../services/fsrs_optimizer_service.dart';
 import '../services/notification_service.dart';
 import '../services/storage_service.dart';
 import '../theme/catppuccin.dart';
@@ -24,6 +25,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
     with WidgetsBindingObserver {
   late int _currentIndex;
   late final PageController _pageController;
+  bool _isAutoOptimizing = false;
 
   late final List<Widget> _screens = const [
     _KeepAlivePage(child: DashboardScreen()),
@@ -76,7 +78,57 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
           ),
         );
       }
+
+      await _maybeRunSundayAutoOptimize();
     });
+  }
+
+  Future<void> _maybeRunSundayAutoOptimize() async {
+    if (_isAutoOptimizing || !mounted) return;
+    final settingsProvider = Provider.of<SettingsProvider>(context, listen: false);
+    final storage = Provider.of<StorageService>(context, listen: false);
+    final now = DateTime.now();
+
+    if (!settingsProvider.shouldRunSundayAutoOptimization(
+      now: now,
+      totalReviews: storage.reviewLogCount,
+      multiDayTransitions: storage.multiDayTransitionCount,
+      firstReviewLogDate: storage.firstReviewLogDate,
+    )) {
+      return;
+    }
+
+    _isAutoOptimizing = true;
+    try {
+      final outcome = await FsrsOptimizerService.optimizeInBackground(
+        storage.reviewLogs,
+        currentWeights: settingsProvider.fsrsWeights,
+        now: now,
+      );
+      final report = outcome.report;
+      if (report != null) {
+        await settingsProvider.applyOptimizationReport(
+          report,
+          sundayKey: SettingsProvider.sundayKeyForDate(now),
+        );
+        if (mounted && report.improved) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: Catppuccin.mantle,
+              duration: const Duration(seconds: 4),
+              content: Text(
+                '🧠 Auto-optimisation FSRS appliquée (Log-Loss ${report.logLossBefore.toStringAsFixed(3)} → ${report.logLossAfter.toStringAsFixed(3)})',
+                style: const TextStyle(color: Catppuccin.green, fontWeight: FontWeight.bold, fontSize: 12.5),
+              ),
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      debugPrint('Auto-optimize Sunday error: $e');
+    } finally {
+      _isAutoOptimizing = false;
+    }
   }
 
   @override
@@ -90,6 +142,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       Provider.of<StreakProvider>(context, listen: false).checkStreakStatus();
+      _maybeRunSundayAutoOptimize();
     } else if (state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
       final provider = Provider.of<DeckProvider>(context, listen: false);
       final settingsProvider = Provider.of<SettingsProvider>(context, listen: false);

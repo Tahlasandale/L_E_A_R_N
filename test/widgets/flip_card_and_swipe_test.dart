@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:learn_flashcards/models/swipe_mapping.dart';
 import 'package:learn_flashcards/widgets/flip_card_3d.dart';
 import 'package:learn_flashcards/widgets/swipeable_review_card.dart';
 
@@ -128,7 +129,7 @@ void main() {
       expect(rated, isNull);
     });
 
-    testWidgets('Déclenche Droite=3 (Je sais), Gauche=1 (À revoir), Haut=4 (Trop facile), Bas=2 (Trop dur)', (WidgetTester tester) async {
+    testWidgets('Déclenche par défaut Droite=3 (Je sais), Gauche=2 (Trop dur), Haut=4 (Trop facile), Bas=1 (À revoir)', (WidgetTester tester) async {
       final List<int> ratings = [];
 
       Widget buildCard() {
@@ -145,31 +146,63 @@ void main() {
         );
       }
 
-      // Droite -> 3
+      // Droite -> 3 (Je sais)
       await tester.pumpWidget(buildCard());
       await tester.drag(find.byType(SwipeableReviewCard), const Offset(180, 0));
       await tester.pumpAndSettle();
       expect(ratings.last, 3);
 
-      // Gauche -> 1
+      // Gauche -> 2 (Trop dur)
       await tester.pumpWidget(buildCard());
       await tester.drag(find.byType(SwipeableReviewCard), const Offset(-180, 0));
       await tester.pumpAndSettle();
-      expect(ratings.last, 1);
+      expect(ratings.last, 2);
 
-      // Haut -> 4
+      // Haut -> 4 (Trop facile)
       await tester.pumpWidget(buildCard());
       await tester.drag(find.byType(SwipeableReviewCard), const Offset(0, -180));
       await tester.pumpAndSettle();
       expect(ratings.last, 4);
 
-      // Bas -> 2
+      // Bas -> 1 (À revoir)
       await tester.pumpWidget(buildCard());
       await tester.drag(find.byType(SwipeableReviewCard), const Offset(0, 180));
       await tester.pumpAndSettle();
-      expect(ratings.last, 2);
+      expect(ratings.last, 1);
 
-      expect(ratings, [3, 1, 4, 2]);
+      expect(ratings, [3, 2, 4, 1]);
+    });
+
+    testWidgets('Respecte un SwipeMapping personnalisé depuis les paramètres', (WidgetTester tester) async {
+      final customMapping = SwipeMapping.defaults.assign(SwipeDirection.left, 1); // Gauche = 1, Bas = 2
+      final List<int> ratings = [];
+
+      Widget buildCustomCard() {
+        return MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SwipeableReviewCard(
+                canSwipe: true,
+                swipeMapping: customMapping,
+                onSwiped: ratings.add,
+                child: const SizedBox(width: 300, height: 340, child: Text('Carte')),
+              ),
+            ),
+          ),
+        );
+      }
+
+      // Gauche -> 1
+      await tester.pumpWidget(buildCustomCard());
+      await tester.drag(find.byType(SwipeableReviewCard), const Offset(-180, 0));
+      await tester.pumpAndSettle();
+      expect(ratings.last, 1);
+
+      // Bas -> 2
+      await tester.pumpWidget(buildCustomCard());
+      await tester.drag(find.byType(SwipeableReviewCard), const Offset(0, 180));
+      await tester.pumpAndSettle();
+      expect(ratings.last, 2);
     });
   });
 }

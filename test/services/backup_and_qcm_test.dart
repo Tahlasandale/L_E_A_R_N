@@ -10,7 +10,7 @@ void main() {
   group('JSON Backup & Restore (Export / Import)', () {
     test('exportFullBackupJson génère un JSON valide avec métriques FSRS et decks', () async {
       final storage = StorageService();
-      final deck = await storage.createDeck('Biologie', mode: FsrsMode.intensiveMinutes);
+      final deck = await storage.createDeck('Biologie', mode: FsrsMode.longTermDays);
       final card = Flashcard()
         ..front = 'Mitochondrie'
         ..back = 'Centrale énergétique'
@@ -26,7 +26,7 @@ void main() {
 
       expect(jsonStr, isNotEmpty);
       final data = jsonDecode(jsonStr) as Map<String, dynamic>;
-      expect(data['version'], 3);
+      expect(data['version'], 4);
       expect(data['app'], 'Kawaii Flashcards');
       expect(data['settings']['desiredRetention'], 0.92);
       expect(data['settings']['qcmGoodAnswerDuration'], 1.5);
@@ -34,7 +34,7 @@ void main() {
 
       final deckData = (data['decks'] as List).first as Map<String, dynamic>;
       expect(deckData['name'], 'Biologie');
-      expect(deckData['mode'], 'intensiveMinutes');
+      expect(deckData['mode'], 'longTermDays');
       expect((deckData['cards'] as List).length, 1);
 
       final cardData = (deckData['cards'] as List).first as Map<String, dynamic>;

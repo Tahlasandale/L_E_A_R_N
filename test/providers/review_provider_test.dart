@@ -50,7 +50,7 @@ void main() {
       provider.initSession(cards: [card1, card2]);
 
       expect(provider.currentCard?.id, 1);
-      provider.rateCurrentCard(rating: 1, isIntensiveMinutes: true);
+      provider.rateCurrentCard(rating: 1);
 
       // Card 1 a été repoussée en fin de file
       expect(provider.reviewQueue.length, 3);

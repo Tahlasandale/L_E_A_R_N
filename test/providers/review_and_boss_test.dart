@@ -228,7 +228,7 @@ void main() {
       expect(provider.isBossMode, isTrue);
       expect(provider.bossHpRemaining, 2);
 
-      // Échec sur Carte 1 -> FSRS rating 1 + réinjectée + PV restent à 2
+      // Échec sur Carte 1 -> FSRS rating 1 (interval 0j, due today) + réinjectée + PV restent à 2
       provider.rateBossCard(
         rating: 1,
         storage: storage,
@@ -236,7 +236,8 @@ void main() {
         statsProvider: stats,
         now: now,
       );
-      expect(alreadyReviewedCard.interval, 1.0);
+      expect(alreadyReviewedCard.interval, 0.0);
+      expect(alreadyReviewedCard.lapses, 1);
       expect(alreadyReviewedCard.recentFailCount(now: now), 1);
       expect(provider.bossHpRemaining, 2);
       expect(provider.currentCard?.id, 2);

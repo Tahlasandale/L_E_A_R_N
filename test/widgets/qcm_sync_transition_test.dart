@@ -95,7 +95,6 @@ void main() {
     await tester.pumpWidget(_buildTestApp(
       child: QcmScreen(
         poolCards: poolCards,
-        isIntensiveMinutes: true,
       ),
       storage: mockStorage,
       deckProvider: deckProvider,
@@ -175,7 +174,6 @@ void main() {
     await tester.pumpWidget(_buildTestApp(
       child: QcmScreen(
         poolCards: poolCards,
-        isIntensiveMinutes: true,
       ),
       storage: mockStorage,
       deckProvider: deckProvider,

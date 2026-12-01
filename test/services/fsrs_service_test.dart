@@ -3,270 +3,273 @@ import 'package:learn_flashcards/models/flashcard.dart';
 import 'package:learn_flashcards/services/fsrs_service.dart';
 
 void main() {
-  group('FsrsService - Mode Colles (Intensif Minutes)', () {
-    test('Rating 1 (Again) réinitialise l\'intervalle à 1 minute et baisse la facilité', () {
-      final now = DateTime(2026, 11, 11, 12, 0);
-      final result = FsrsService.calculateNextReview(
-        reps: 2,
-        interval: 10.0,
+  group('FsrsService - Algorithme FSRS-4.5 en jours uniquement', () {
+    test('Nouvelle carte : intervalles initiaux en jours cohérents et ordonnés', () {
+      final now = DateTime(2026, 12, 1, 14, 30);
+
+      final rAgain = FsrsService.calculateNextReview(
+        reps: 0,
+        interval: 0.0,
         ease: 2.5,
         rating: 1,
-        isIntensiveMinutes: true,
         referenceTime: now,
       );
-
-      expect(result.reps, 3);
-      expect(result.interval, 1.0);
-      expect(result.ease, 2.3);
-      expect(result.dueDate, now.add(const Duration(minutes: 1)));
-    });
-
-    test('Rating 2 (Hard) applique le multiplicateur 1.2 et baisse légèrement la facilité', () {
-      final now = DateTime(2026, 11, 11, 12, 0);
-      final result = FsrsService.calculateNextReview(
+      final rHard = FsrsService.calculateNextReview(
         reps: 0,
         interval: 0.0,
         ease: 2.5,
         rating: 2,
-        isIntensiveMinutes: true,
         referenceTime: now,
       );
-
-      expect(result.reps, 1);
-      expect(result.interval, 5.0);
-      expect(result.ease, 2.35);
-      expect(result.dueDate, now.add(const Duration(minutes: 5)));
-    });
-
-    test('Rating 3 (Good) applique interval * ease', () {
-      final now = DateTime(2026, 11, 11, 12, 0);
-      final result = FsrsService.calculateNextReview(
-        reps: 1,
-        interval: 10.0,
+      final rGood = FsrsService.calculateNextReview(
+        reps: 0,
+        interval: 0.0,
         ease: 2.5,
         rating: 3,
-        isIntensiveMinutes: true,
         referenceTime: now,
       );
-
-      expect(result.reps, 2);
-      expect(result.interval, 25.0); // 10 * 2.5
-      expect(result.ease, 2.5);
-      expect(result.dueDate, now.add(const Duration(minutes: 25)));
-    });
-
-    test('Rating 4 (Easy) applique le bonus 1.3 et augmente la facilité', () {
-      final now = DateTime(2026, 11, 11, 12, 0);
-      final result = FsrsService.calculateNextReview(
+      final rEasy = FsrsService.calculateNextReview(
         reps: 0,
         interval: 0.0,
         ease: 2.5,
         rating: 4,
-        isIntensiveMinutes: true,
         referenceTime: now,
       );
 
-      expect(result.reps, 1);
-      expect(result.interval, 15.0);
-      expect(result.ease, 2.65);
-      expect(result.dueDate, now.add(const Duration(minutes: 15)));
+      // À revoir : révision le jour même (intervalle 0j), 1 lapse
+      expect(rAgain.reps, 1);
+      expect(rAgain.interval, 0.0);
+      expect(rAgain.lapses, 1);
+      expect(rAgain.stability, greaterThan(0.0));
+      expect(rAgain.dueDate, DateTime(2026, 12, 1));
+
+      // Hard / Good / Easy : intervalles en jours entiers croissants, alignés à minuit
+      expect(rHard.interval, greaterThanOrEqualTo(1.0));
+      expect(rGood.interval, greaterThan(rHard.interval));
+      expect(rEasy.interval, greaterThan(rGood.interval));
+      expect(rHard.lapses, 0);
+      expect(rGood.lapses, 0);
+      expect(rEasy.lapses, 0);
+
+      expect(rHard.dueDate, DateTime(2026, 12, 1 + rHard.interval.round()));
+      expect(rGood.dueDate, DateTime(2026, 12, 1 + rGood.interval.round()));
+      expect(rEasy.dueDate, DateTime(2026, 12, 1 + rEasy.interval.round()));
     });
 
-    test('La facilité (ease) ne descend jamais sous 1.3', () {
-      final result = FsrsService.calculateNextReview(
-        reps: 10,
-        interval: 1.0,
-        ease: 1.35,
+    test('Carte mature : stabilité et intervalle croissent plus vite avec Easy que Good et Hard', () {
+      final last = DateTime(2026, 11, 20);
+      final now = DateTime(2026, 11, 30, 18, 0); // 10 jours écoulés
+
+      final rHard = FsrsService.calculateNextReview(
+        reps: 4,
+        interval: 10.0,
+        ease: 2.5,
+        stability: 10.0,
+        difficulty: 5.0,
+        lapses: 0,
+        lastReviewed: last,
+        rating: 2,
+        referenceTime: now,
+      );
+      final rGood = FsrsService.calculateNextReview(
+        reps: 4,
+        interval: 10.0,
+        ease: 2.5,
+        stability: 10.0,
+        difficulty: 5.0,
+        lapses: 0,
+        lastReviewed: last,
+        rating: 3,
+        referenceTime: now,
+      );
+      final rEasy = FsrsService.calculateNextReview(
+        reps: 4,
+        interval: 10.0,
+        ease: 2.5,
+        stability: 10.0,
+        difficulty: 5.0,
+        lapses: 0,
+        lastReviewed: last,
+        rating: 4,
+        referenceTime: now,
+      );
+
+      expect(rHard.stability, lessThan(rGood.stability));
+      expect(rGood.stability, lessThan(rEasy.stability));
+      expect(rGood.interval, greaterThan(10.0));
+      expect(rHard.interval, lessThanOrEqualTo(rGood.interval));
+      expect(rEasy.interval, greaterThan(rGood.interval));
+
+      // Difficulté diminue sur Easy, augmente sur Hard
+      expect(rEasy.difficulty, lessThan(5.0));
+      expect(rHard.difficulty, greaterThan(5.0));
+    });
+
+    test('Oubli (Rating 1) sur carte mature : baisse stabilité, augmente difficulté et lapses', () {
+      final last = DateTime(2026, 11, 1);
+      final now = DateTime(2026, 11, 21, 9, 0); // 20 jours écoulés
+
+      final rAgain = FsrsService.calculateNextReview(
+        reps: 5,
+        interval: 20.0,
+        ease: 2.5,
+        stability: 20.0,
+        difficulty: 5.0,
+        lapses: 1,
+        lastReviewed: last,
         rating: 1,
-        isIntensiveMinutes: true,
+        referenceTime: now,
       );
 
-      expect(result.ease, 1.3);
+      expect(rAgain.reps, 6);
+      expect(rAgain.interval, 0.0);
+      expect(rAgain.stability, lessThan(20.0));
+      expect(rAgain.stability, greaterThanOrEqualTo(0.1));
+      expect(rAgain.difficulty, greaterThan(5.0));
+      expect(rAgain.lapses, 2);
+      expect(rAgain.dueDate, DateTime(2026, 11, 21));
     });
-  });
 
-  group('FsrsService - Mode Long Terme (Jours)', () {
-    test('Rating 3 (Good) pour une nouvelle carte démarre à 1 jour', () {
-      final now = DateTime(2026, 11, 11, 12, 0);
-      final result = FsrsService.calculateNextReview(
-        reps: 0,
-        interval: 0.0,
+    test('desiredRetention plus élevé raccourcit les intervalles, maxIntervalDays borne le plafond', () {
+      final last = DateTime(2026, 11, 1);
+      final now = DateTime(2026, 12, 1);
+
+      final r95 = FsrsService.calculateNextReview(
+        reps: 5,
+        interval: 30.0,
         ease: 2.5,
+        stability: 30.0,
+        difficulty: 4.5,
+        lastReviewed: last,
         rating: 3,
-        isIntensiveMinutes: false,
+        desiredRetention: 0.95,
         referenceTime: now,
       );
-
-      expect(result.interval, 1.0);
-      expect(result.dueDate, now.add(const Duration(days: 1)));
-    });
-
-    test('Rating 3 (Good) pour une carte à 1 jour passe à 3 jours', () {
-      final now = DateTime(2026, 11, 11, 12, 0);
-      final result = FsrsService.calculateNextReview(
-        reps: 1,
-        interval: 1.0,
+      final r85 = FsrsService.calculateNextReview(
+        reps: 5,
+        interval: 30.0,
         ease: 2.5,
+        stability: 30.0,
+        difficulty: 4.5,
+        lastReviewed: last,
         rating: 3,
-        isIntensiveMinutes: false,
+        desiredRetention: 0.85,
         referenceTime: now,
       );
 
-      expect(result.interval, 3.0);
-      expect(result.dueDate, now.add(const Duration(days: 3)));
-    });
-  });
+      expect(r95.interval, lessThan(r85.interval));
 
-  group('FsrsService - Calcul du Seuil Critique & Date de Notification', () {
-    test('Calcule le seuil critique (environ 20% du total, minimum 3)', () {
-      expect(FsrsService.calculateCriticalThreshold(0), 0);
-      expect(FsrsService.calculateCriticalThreshold(5), 3);
-      expect(FsrsService.calculateCriticalThreshold(20), 4);
-      expect(FsrsService.calculateCriticalThreshold(100), 20);
-    });
-
-    test('Identifie l\'instant exact où le seuil critique sera atteint', () {
-      final t0 = DateTime(2026, 11, 11, 10, 0);
-      final t1 = DateTime(2026, 11, 11, 11, 0);
-      final t2 = DateTime(2026, 11, 11, 14, 0);
-      final t3 = DateTime(2026, 11, 11, 18, 0);
-
-      // Total 10 cartes => seuil critique = 3 cartes
-      final dueDates = [t0, t1, t2, t3];
-      final targetDate = FsrsService.findCriticalDueDate(
-        dueDates: dueDates,
-        totalCards: 10,
-      );
-
-      // La 3ème carte due est t2 (14:00)
-      expect(targetDate, t2);
-    });
-  });
-
-  group('FsrsService - Transposition Intelligente de Mode', () {
-    test('Bascule Minutes -> Jours réinitialise une carte neuve ou peu révisée', () {
-      final now = DateTime(2026, 11, 11, 10, 0);
-      final card = Flashcard()
-        ..reps = 0
-        ..interval = 1.0
-        ..ease = 2.5
-        ..dueDate = now;
-
-      FsrsService.transposeCardMode(
-        card: card,
-        toLongTermDays: true,
-        referenceTime: now,
-      );
-
-      expect(card.interval, 0.0);
-      expect(card.dueDate, now);
-      expect(card.ease, 2.5);
-    });
-
-    test('Bascule Minutes -> Jours convertit une carte maîtrisée en jours selon ses répétitions', () {
-      final now = DateTime(2026, 11, 11, 10, 0);
-      final card = Flashcard()
-        ..reps = 4
-        ..interval = 25.0
-        ..ease = 2.65
-        ..dueDate = now;
-
-      FsrsService.transposeCardMode(
-        card: card,
-        toLongTermDays: true,
-        referenceTime: now,
-      );
-
-      expect(card.interval, 2.0); // min(3.0, (4/2)) = 2.0 jours
-      expect(card.dueDate, now.add(const Duration(days: 2)));
-      expect(card.ease, 2.65); // facilité préservée
-    });
-
-    test('Bascule Jours -> Minutes rend les cartes immédiatement révisables pour bachoter', () {
-      final now = DateTime(2026, 11, 11, 10, 0);
-      final card = Flashcard()
-        ..reps = 5
-        ..interval = 14.0 // 14 jours
-        ..ease = 2.8
-        ..dueDate = now.add(const Duration(days: 7));
-
-      FsrsService.transposeCardMode(
-        card: card,
-        toLongTermDays: false,
-        referenceTime: now,
-      );
-
-      expect(card.interval, 0.0); // prête à réviser tout de suite
-      expect(card.dueDate, now);
-      expect(card.ease, 2.8); // facilité préservée
-    });
-  });
-
-  group('FsrsService - Taux de Rétention Paramétrable', () {
-    test('Un taux de rétention élevé (95%) raccourcit les intervalles pour minimiser l\'oubli', () {
-      final now = DateTime(2026, 11, 11, 10, 0);
-
-      final resultStandard = FsrsService.calculateNextReview(
-        reps: 2,
-        interval: 10.0,
-        ease: 2.5,
-        rating: 3,
-        isIntensiveMinutes: false,
-        desiredRetention: 0.90, // Baseline standard
-        referenceTime: now,
-      );
-
-      final resultHighRetention = FsrsService.calculateNextReview(
-        reps: 2,
-        interval: 10.0,
-        ease: 2.5,
-        rating: 3,
-        isIntensiveMinutes: false,
-        desiredRetention: 0.95, // Rétention forte
-        referenceTime: now,
-      );
-
-      // 10 * 2.5 = 25 jours en baseline. À 95% de rétention, l'intervalle est réduit de moitié (~12.2 jours)
-      expect(resultStandard.interval, 25.0);
-      expect(resultHighRetention.interval < resultStandard.interval, isTrue);
-      expect(resultHighRetention.interval, 12.2);
-    });
-
-    test('Un taux de rétention réduit (80%) allonge les intervalles pour espacer la charge de travail', () {
-      final now = DateTime(2026, 11, 11, 10, 0);
-
-      final resultStandard = FsrsService.calculateNextReview(
-        reps: 2,
-        interval: 10.0,
-        ease: 2.5,
-        rating: 3,
-        isIntensiveMinutes: false,
-        desiredRetention: 0.90,
-        referenceTime: now,
-      );
-
-      final resultLowRetention = FsrsService.calculateNextReview(
-        reps: 2,
-        interval: 10.0,
-        ease: 2.5,
-        rating: 3,
-        isIntensiveMinutes: false,
+      final clamped = FsrsService.calculateNextReview(
+        reps: 10,
+        interval: 200.0,
+        ease: 2.8,
+        stability: 250.0,
+        difficulty: 2.0,
+        lastReviewed: DateTime(2026, 5, 1),
+        rating: 4,
         desiredRetention: 0.80,
+        maxIntervalDays: 180,
         referenceTime: now,
       );
-
-      expect(resultLowRetention.interval > resultStandard.interval, isTrue);
-      expect(resultLowRetention.interval, 52.9);
+      expect(clamped.interval, 180.0);
     });
 
-    test('Le seuil critique de cartes dues est plus réactif avec une rétention élevée', () {
-      final threshold90 = FsrsService.calculateCriticalThreshold(100, desiredRetention: 0.90);
-      final threshold95 = FsrsService.calculateCriticalThreshold(100, desiredRetention: 0.95);
-      final threshold80 = FsrsService.calculateCriticalThreshold(100, desiredRetention: 0.80);
+    test('retrievability() décroît avec le temps écoulé et vaut 1.0 à t = 0', () {
+      expect(FsrsService.retrievability(elapsedDays: 0.0, stability: 10.0), 1.0);
+      final atS = FsrsService.retrievability(elapsedDays: 10.0, stability: 10.0);
+      expect(atS, closeTo(0.90, 0.005));
 
-      // À 95% de rétention, le seuil tolère moins de cartes dues (10 cartes) qu'à 80% (40 cartes)
-      expect(threshold95 < threshold90, isTrue);
-      expect(threshold90 < threshold80, isTrue);
+      final at2S = FsrsService.retrievability(elapsedDays: 20.0, stability: 10.0);
+      expect(at2S, lessThan(atS));
+    });
+
+    test('Hydratation FSRS depuis une carte legacy Long terme sans perte de planning', () {
+      final card = Flashcard()
+        ..front = 'Test'
+        ..back = 'Test'
+        ..reps = 4
+        ..interval = 14.0
+        ..ease = 2.6
+        ..dueDate = DateTime(2026, 12, 10)
+        ..lastReviewed = DateTime(2026, 11, 26);
+
+      final hydrated = FsrsService.initializeFsrsFromLegacyLongTerm(card);
+      expect(hydrated.stability, closeTo(14.0, 0.1));
+      expect(hydrated.difficulty, inInclusiveRange(1.0, 10.0));
+      expect(hydrated.lapses, 0);
+      // L'intervalle et la dueDate existants ne sont pas modifiés
+      expect(card.interval, 14.0);
+      expect(card.dueDate, DateTime(2026, 12, 10));
+    });
+
+    test('Migration depuis ancien mode Minutes -> Jours convertit proprement sans écraser l\'état', () {
+      final now = DateTime(2026, 12, 1, 10, 0);
+      final card = Flashcard()
+        ..front = 'Commande'
+        ..back = 'ls -la'
+        ..reps = 5
+        ..interval = 2880.0 // 48 heures = 2 jours en minutes
+        ..ease = 2.5
+        ..dueDate = DateTime(2026, 12, 3, 15, 0)
+        ..lastReviewed = DateTime(2026, 11, 30, 15, 0);
+
+      FsrsService.migrateLegacyMinutesCard(card, referenceTime: now);
+      expect(card.interval, 2.0);
+      expect(card.stability, closeTo(2.0, 0.1));
+      expect(card.difficulty, inInclusiveRange(1.0, 10.0));
+      expect(card.dueDate, DateTime(2026, 12, 3));
+
+      // Petite carte en minutes (< 1 jour) devient interval 1 jour minimum si déjà revue
+      final smallCard = Flashcard()
+        ..front = 'Petite'
+        ..back = 'rep'
+        ..reps = 2
+        ..interval = 6.0 // 6 minutes
+        ..ease = 2.3
+        ..dueDate = now.add(const Duration(minutes: 6))
+        ..lastReviewed = now;
+      FsrsService.migrateLegacyMinutesCard(smallCard, referenceTime: now);
+      expect(smallCard.interval, 1.0);
+      expect(smallCard.stability, greaterThanOrEqualTo(0.4));
+    });
+
+    test('previewIntervals retourne les 4 aperçus (1..4) en jours', () {
+      final now = DateTime(2026, 12, 1, 12, 0);
+      final card = Flashcard()
+        ..front = 'Q'
+        ..back = 'A'
+        ..reps = 3
+        ..interval = 7.0
+        ..stability = 7.0
+        ..difficulty = 5.0
+        ..lastReviewed = DateTime(2026, 11, 24);
+
+      final previews = FsrsService.previewIntervals(card, referenceTime: now);
+      expect(previews.keys, containsAll([1, 2, 3, 4]));
+      expect(previews[1], 0);
+      expect(previews[2]!, greaterThanOrEqualTo(1));
+      expect(previews[3]!, greaterThanOrEqualTo(previews[2]!));
+      expect(previews[4]!, greaterThan(previews[3]!));
+    });
+
+    test('findCriticalDueDate / calculateCriticalThreshold restent fonctionnels pour les notifications', () {
+      final now = DateTime(2026, 12, 1, 10, 0);
+      final c1 = Flashcard()
+        ..front = 'A'
+        ..back = 'B'
+        ..dueDate = DateTime(2026, 12, 2);
+      final c2 = Flashcard()
+        ..front = 'C'
+        ..back = 'D'
+        ..dueDate = DateTime(2026, 12, 2);
+      final c3 = Flashcard()
+        ..front = 'E'
+        ..back = 'F'
+        ..dueDate = DateTime(2026, 12, 5);
+
+      expect(FsrsService.calculateCriticalThreshold(10), 2);
+      final critical = FsrsService.findCriticalDueDate([c1, c2, c3], now: now);
+      expect(critical, DateTime(2026, 12, 2));
     });
   });
 }

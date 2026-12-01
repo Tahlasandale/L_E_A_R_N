@@ -37,19 +37,32 @@ void main() {
       expect(updatedDeck.allCards.map((c) => c.front), containsAll(['perro', 'gato', 'casa']));
     });
 
-    test('DeckProvider.switchDeckMode bascule bien le mode du paquet de Colles vers Long Terme', () async {
+    test('DeckProvider créé par défaut en jours, reporte à demain et réinitialise FSRS proprement', () async {
       final storage = StorageService();
       final provider = DeckProvider(storage);
       await provider.loadDecks();
 
-      final deck = await provider.createDeck('Test Mode', mode: FsrsMode.intensiveMinutes);
-      expect(deck.mode, FsrsMode.intensiveMinutes);
-
-      await provider.switchDeckMode(deck, FsrsMode.longTermDays);
-
-      final updated = provider.decks.firstWhere((d) => d.id == deck.id);
-      expect(updated.mode, FsrsMode.longTermDays);
+      final deck = await provider.createDeck('Test FSRS');
       expect(deck.mode, FsrsMode.longTermDays);
+
+      final card = await provider.addCard(deck: deck, front: 'Q', back: 'A');
+      card.reps = 4;
+      card.interval = 12.0;
+      card.stability = 12.0;
+      card.difficulty = 4.5;
+      card.lapses = 2;
+      await provider.updateCard(card);
+
+      final ref = DateTime(2026, 12, 1, 14, 0);
+      await provider.skipCardToTomorrow(card, now: ref);
+      expect(card.dueDate, DateTime(2026, 12, 2));
+
+      await provider.resetCardFsrs(card, now: ref);
+      expect(card.reps, 0);
+      expect(card.interval, 0.0);
+      expect(card.stability, 0.0);
+      expect(card.lapses, 0);
+      expect(card.dueDate, DateTime(2026, 12, 1));
     });
   });
 }

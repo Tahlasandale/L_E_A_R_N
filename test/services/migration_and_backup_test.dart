@@ -5,6 +5,7 @@ import 'package:learn_flashcards/models/daily_stats.dart';
 import 'package:learn_flashcards/models/deck.dart';
 import 'package:learn_flashcards/models/flashcard.dart';
 import 'package:learn_flashcards/models/review_item.dart';
+import 'package:learn_flashcards/models/swipe_mapping.dart';
 import 'package:learn_flashcards/providers/settings_provider.dart';
 import 'package:learn_flashcards/providers/stats_provider.dart';
 import 'package:learn_flashcards/services/storage_service.dart';
@@ -160,7 +161,7 @@ void main() {
         dailyStatsData: stats.toJson(),
       );
       final decoded = jsonDecode(jsonV3) as Map<String, dynamic>;
-      expect(decoded['version'], 3);
+      expect(decoded['version'], 4);
 
       // Import dans un tout nouveau StorageService + Providers vierges
       final targetDir = Directory.systemTemp.createTempSync('kawaii_migration_target_');
@@ -292,14 +293,14 @@ void main() {
       expect((await storage.getCardsForDeck(decks.first.id)).length, 1);
     });
 
-    test('Snapshot pré-migration crée default.isar.pre_v3.bak avant montée de version', () async {
+    test('Snapshot pré-migration crée default.isar.pre_v4.bak avant montée de version', () async {
       final dummyIsar = File('${tempDir.path}/default.isar')..writeAsStringSync('LEGACY_ISAR_BYTES');
       expect(dummyIsar.existsSync(), isTrue);
 
       final storage = StorageService();
       await storage.runPreMigrationSnapshotIfNeededForTest(tempDir.path);
 
-      final snapshot = File('${tempDir.path}/default.isar.pre_v3.bak');
+      final snapshot = File('${tempDir.path}/default.isar.pre_v4.bak');
       final schemaFile = File('${tempDir.path}/schema_version.json');
 
       expect(snapshot.existsSync(), isTrue);
@@ -365,6 +366,169 @@ void main() {
       expect(cards.first.failTimestamps.length, 2);
       expect(stats.getStatsForDate(day).reviewedCount, 12);
       expect(stats.getStatsForDate(day).bossCompleted, isTrue);
+    });
+
+    test('Upgrade bout-en-bout v1.2.0 -> v1.3.0 : zéro perte de données ni de paramètres', () async {
+      // 1. Paramètres utilisateur v1.2.0 personnalisés sur disque (sans champs v1.3.0)
+      final legacySettingsJson = {
+        'desiredRetention': 0.87,
+        'qcmGoodAnswerDuration': 1.5,
+        'dailyNewCardsLimit': 15,
+        'dailyReviewCardsLimit': 65,
+        'bestTimeAttackScore': 420,
+        'cardDirectionMode': 'reversed',
+        'updatedAt': '2026-11-30T18:00:00.000',
+      };
+      File('${tempDir.path}/app_settings.json').writeAsStringSync(jsonEncode(legacySettingsJson));
+
+      // 2. Sidecar card_stats.json au format v1.2.0 (List<int> brute par clé deck::front)
+      final legacyFailTs = DateTime.utc(2026, 11, 29, 10, 0).millisecondsSinceEpoch;
+      File('${tempDir.path}/card_stats.json').writeAsStringSync(jsonEncode({
+        'linux minutes legacy::ssh': [legacyFailTs],
+      }));
+
+      // 3. Schéma v3 existant + backup v3 contenant un deck Colles (minutes) et un deck Long Terme (jours)
+      File('${tempDir.path}/schema_version.json').writeAsStringSync(jsonEncode({'version': 3}));
+      File('${tempDir.path}/vault_backup.json').writeAsStringSync(jsonEncode({
+        'app': 'Kawaii Flashcards',
+        'version': 3,
+        'exportedAt': '2026-11-30T19:00:00.000',
+        'decks': [
+          {
+            'name': 'Linux Minutes Legacy',
+            'mode': 'intensiveMinutes',
+            'isActive': true,
+            'createdAt': '2026-10-01T10:00:00.000',
+            'cards': [
+              {
+                'front': 'ssh',
+                'back': 'Secure Shell',
+                'reps': 4,
+                'interval': 2880.0, // 48h en minutes
+                'ease': 2.5,
+                'dueDate': '2026-12-03T12:00:00.000',
+                'lastReviewed': '2026-12-01T12:00:00.000',
+                'failTimestamps': [legacyFailTs],
+              },
+            ],
+          },
+          {
+            'name': 'Vocabulaire Jours',
+            'mode': 'longTermDays',
+            'isActive': false,
+            'createdAt': '2026-10-05T10:00:00.000',
+            'cards': [
+              {
+                'front': 'ubiquitous',
+                'back': 'omniprésent',
+                'reps': 6,
+                'interval': 21.0,
+                'ease': 2.7,
+                'dueDate': '2026-12-20T00:00:00.000',
+                'lastReviewed': '2026-11-29T00:00:00.000',
+              },
+            ],
+          },
+        ],
+      }));
+
+      // Rechargement SettingsProvider (simule démarrage v1.3.0)
+      final settings = SettingsProvider(customDirectoryPath: tempDir.path);
+      await settings.init();
+
+      expect(settings.desiredRetention, closeTo(0.87, 0.0001));
+      expect(settings.qcmGoodAnswerDuration, closeTo(1.5, 0.001));
+      expect(settings.dailyNewCardsLimit, 15);
+      expect(settings.dailyReviewCardsLimit, 65);
+      expect(settings.bestTimeAttackScore, 420);
+      expect(settings.cardDirectionMode, CardDirectionMode.reversed);
+      expect(settings.maxIntervalDays, 365);
+      expect(settings.swipeMapping, SwipeMapping.defaults);
+
+      // Rechargement StorageService + migration v3 -> v4
+      final storage = StorageService();
+      storage.configureDirectoryForTest(tempDir.path);
+      await storage.loadCardStatsForTest(tempDir.path);
+      await storage.runPreMigrationSnapshotIfNeededForTest(tempDir.path);
+      await storage.restoreBestMirrorForTest(tempDir.path);
+      await storage.migrateLegacyMinutesDecksForTest();
+
+      final decks = await storage.getAllDecks();
+      expect(decks.length, 2);
+
+      final linuxDeck = decks.firstWhere((d) => d.name == 'Linux Minutes Legacy');
+      final vocabDeck = decks.firstWhere((d) => d.name == 'Vocabulaire Jours');
+
+      // Tous les paquets sont désormais en mode jours
+      expect(linuxDeck.mode, FsrsMode.longTermDays);
+      expect(vocabDeck.mode, FsrsMode.longTermDays);
+      expect(vocabDeck.isActive, isFalse); // Préservé !
+
+      final linuxCards = await storage.getCardsForDeck(linuxDeck.id);
+      expect(linuxCards.length, 1);
+      expect(linuxCards.first.interval, 2.0); // 2880 minutes -> 2 jours
+      expect(linuxCards.first.stability, closeTo(2.0, 0.1));
+      expect(linuxCards.first.failTimestamps, contains(legacyFailTs));
+
+      final vocabCards = await storage.getCardsForDeck(vocabDeck.id);
+      expect(vocabCards.length, 1);
+      expect(vocabCards.first.interval, 21.0); // Intervalle existant préservé !
+      expect(vocabCards.first.dueDate, DateTime(2026, 12, 20)); // Date préservée !
+      expect(vocabCards.first.stability, closeTo(21.0, 0.1));
+      expect(vocabCards.first.difficulty, inInclusiveRange(1.0, 10.0));
+    });
+
+    test('Backup Universel JSON v4 préserve stability, difficulty, lapses, maxIntervalDays et swipeMapping', () async {
+      final storage = StorageService();
+      storage.configureDirectoryForTest(tempDir.path);
+
+      final deck = await storage.createDeck('FSRS v4');
+      final card = Flashcard()
+        ..front = 'Entropie'
+        ..back = 'Mesure du désordre'
+        ..reps = 4
+        ..interval = 12.0
+        ..stability = 12.4
+        ..difficulty = 4.2
+        ..lapses = 1
+        ..dueDate = DateTime(2026, 12, 14)
+        ..lastReviewed = DateTime(2026, 12, 2);
+      card.deck.value = deck;
+      await storage.addCardsToDeck([card], deck);
+
+      final customMapping = SwipeMapping.defaults.assign(SwipeDirection.left, 1);
+      final exported = await storage.exportFullBackupJson(
+        extraSettings: {
+          'desiredRetention': 0.90,
+          'maxIntervalDays': 180,
+          'swipeMapping': customMapping.toJson(),
+        },
+      );
+      final parsed = jsonDecode(exported) as Map<String, dynamic>;
+      expect(parsed['version'], 4);
+
+      final storage2 = StorageService();
+      final tempDir2 = Directory.systemTemp.createTempSync('kawaii_v4_restore_');
+      try {
+        storage2.configureDirectoryForTest(tempDir2.path);
+        Map<String, dynamic>? importedSettings;
+        await storage2.importFullBackupJson(
+          exported,
+          onSettingsImport: (s) async => importedSettings = s,
+        );
+
+        expect(importedSettings?['maxIntervalDays'], 180);
+        expect(SwipeMapping.fromJson(importedSettings?['swipeMapping']), customMapping);
+
+        final restoredDecks = await storage2.getAllDecks();
+        expect(restoredDecks.length, 1);
+        final restoredCards = await storage2.getCardsForDeck(restoredDecks.first.id);
+        expect(restoredCards.first.stability, closeTo(12.4, 0.001));
+        expect(restoredCards.first.difficulty, closeTo(4.2, 0.001));
+        expect(restoredCards.first.lapses, 1);
+      } finally {
+        tempDir2.deleteSync(recursive: true);
+      }
     });
   });
 }

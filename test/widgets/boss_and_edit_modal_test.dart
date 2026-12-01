@@ -97,7 +97,6 @@ void main() {
           ],
           child: MaterialApp(
             home: ReviewScreen(
-              isIntensiveMinutes: false,
               isDailyQuotaSession: true,
               sessionDeckIds: [deck.id],
             ),

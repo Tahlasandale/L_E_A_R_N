@@ -98,34 +98,35 @@ void main() {
 
   Future<Map<String, dynamic>> setupTestData() async {
     final storage = StorageService();
+    final refNow = DateTime(2026, 11, 30, 12, 0);
 
     // 1. Vocabulaire Japonais
-    final deckJap = await storage.createDeck('Vocabulaire Japonais', mode: FsrsMode.intensiveMinutes);
+    final deckJap = await storage.createDeck('Vocabulaire Japonais', mode: FsrsMode.longTermDays);
     final japCards = [
-      Flashcard()..front = '桜 (Sakura)'..back = 'Fleur de cerisier'..reps = 3..interval = 15..ease = 2.5..dueDate = DateTime.now().subtract(const Duration(minutes: 5)),
-      Flashcard()..front = '猫 (Neko)'..back = 'Chat'..reps = 4..interval = 30..ease = 2.6..dueDate = DateTime.now().subtract(const Duration(minutes: 2)),
-      Flashcard()..front = '水 (Mizu)'..back = 'Eau'..reps = 2..interval = 5..ease = 2.3..dueDate = DateTime.now().subtract(const Duration(minutes: 10)),
-      Flashcard()..front = '山 (Yama)'..back = 'Montagne'..reps = 1..interval = 1..ease = 2.5..dueDate = DateTime.now().add(const Duration(minutes: 15)),
-      Flashcard()..front = '川 (Kawa)'..back = 'Rivière'..reps = 5..interval = 60..ease = 2.7..dueDate = DateTime.now().add(const Duration(minutes: 45)),
-      Flashcard()..front = '火 (Hi)'..back = 'Feu'..reps = 2..interval = 5..ease = 2.4..dueDate = DateTime.now().subtract(const Duration(minutes: 1)),
+      Flashcard()..front = '桜 (Sakura)'..back = 'Fleur de cerisier'..reps = 3..interval = 5..stability = 5.2..difficulty = 4.6..ease = 2.5..dueDate = DateTime(2026, 11, 30)..lastReviewed = DateTime(2026, 11, 25),
+      Flashcard()..front = '猫 (Neko)'..back = 'Chat'..reps = 4..interval = 12..stability = 12.4..difficulty = 4.1..ease = 2.6..dueDate = DateTime(2026, 11, 29)..lastReviewed = DateTime(2026, 11, 17),
+      Flashcard()..front = '水 (Mizu)'..back = 'Eau'..reps = 2..interval = 2..stability = 2.1..difficulty = 5.5..ease = 2.3..dueDate = DateTime(2026, 11, 28)..lastReviewed = DateTime(2026, 11, 26),
+      Flashcard()..front = '山 (Yama)'..back = 'Montagne'..reps = 1..interval = 1..stability = 1.2..difficulty = 5.0..ease = 2.5..dueDate = DateTime(2026, 12, 1)..lastReviewed = refNow,
+      Flashcard()..front = '川 (Kawa)'..back = 'Rivière'..reps = 5..interval = 24..stability = 24.8..difficulty = 3.5..ease = 2.7..dueDate = DateTime(2026, 12, 8)..lastReviewed = DateTime(2026, 11, 14),
+      Flashcard()..front = '火 (Hi)'..back = 'Feu'..reps = 2..interval = 3..stability = 3.2..difficulty = 4.9..ease = 2.4..dueDate = DateTime(2026, 11, 30)..lastReviewed = DateTime(2026, 11, 27),
     ];
     await storage.addCardsToDeck(japCards, deckJap);
 
     // 2. Formules Trigonométrie
-    final deckTrigo = await storage.createDeck('Formules Trigonométrie', mode: FsrsMode.intensiveMinutes);
+    final deckTrigo = await storage.createDeck('Formules Trigonométrie', mode: FsrsMode.longTermDays);
     final trigoCards = [
-      Flashcard()..front = 'cos²(x) + sin²(x)'..back = '1'..reps = 6..interval = 120..ease = 2.8..dueDate = DateTime.now().subtract(const Duration(minutes: 15)),
-      Flashcard()..front = 'tan(x)'..back = 'sin(x) / cos(x)'..reps = 3..interval = 15..ease = 2.5..dueDate = DateTime.now().subtract(const Duration(minutes: 3)),
-      Flashcard()..front = 'cos(2x)'..back = 'cos²(x) - sin²(x)'..reps = 2..interval = 5..ease = 2.4..dueDate = DateTime.now().add(const Duration(minutes: 30)),
+      Flashcard()..front = 'cos²(x) + sin²(x)'..back = '1'..reps = 6..interval = 30..stability = 31.0..difficulty = 2.9..ease = 2.8..dueDate = DateTime(2026, 11, 29)..lastReviewed = DateTime(2026, 10, 30),
+      Flashcard()..front = 'tan(x)'..back = 'sin(x) / cos(x)'..reps = 3..interval = 6..stability = 6.1..difficulty = 4.5..ease = 2.5..dueDate = DateTime(2026, 11, 30)..lastReviewed = DateTime(2026, 11, 24),
+      Flashcard()..front = 'cos(2x)'..back = 'cos²(x) - sin²(x)'..reps = 2..interval = 3..stability = 3.0..difficulty = 5.1..ease = 2.4..dueDate = DateTime(2026, 12, 3)..lastReviewed = refNow,
     ];
     await storage.addCardsToDeck(trigoCards, deckTrigo);
 
     // 3. Biologie Cellulaire
     final deckBio = await storage.createDeck('Biologie Cellulaire', mode: FsrsMode.longTermDays);
     final bioCards = [
-      Flashcard()..front = 'Mitochondrie'..back = 'Centrale énergétique (ATP)'..reps = 5..interval = 14..ease = 2.6..dueDate = DateTime.now().subtract(const Duration(days: 1)),
-      Flashcard()..front = 'Ribosome'..back = 'Synthèse des protéines'..reps = 3..interval = 7..ease = 2.5..dueDate = DateTime.now().add(const Duration(days: 3)),
-      Flashcard()..front = 'Réticulum endoplasmique'..back = 'Transport des macromolécules'..reps = 1..interval = 1..ease = 2.4..dueDate = DateTime.now().subtract(const Duration(hours: 4)),
+      Flashcard()..front = 'Mitochondrie'..back = 'Centrale énergétique (ATP)'..reps = 5..interval = 14..stability = 14.2..difficulty = 4.0..ease = 2.6..dueDate = DateTime(2026, 11, 29)..lastReviewed = DateTime(2026, 11, 15),
+      Flashcard()..front = 'Ribosome'..back = 'Synthèse des protéines'..reps = 3..interval = 7..stability = 7.1..difficulty = 4.6..ease = 2.5..dueDate = DateTime(2026, 12, 3)..lastReviewed = DateTime(2026, 11, 26),
+      Flashcard()..front = 'Réticulum endoplasmique'..back = 'Transport des macromolécules'..reps = 1..interval = 1..stability = 1.2..difficulty = 5.2..ease = 2.4..dueDate = DateTime(2026, 11, 30)..lastReviewed = DateTime(2026, 11, 29),
     ];
     await storage.addCardsToDeck(bioCards, deckBio);
 
@@ -133,7 +134,7 @@ void main() {
     final deckHist = await storage.createDeck('Histoire Moderne', mode: FsrsMode.longTermDays);
     deckHist.isActive = false;
     final histCards = [
-      Flashcard()..front = 'Prise de la Bastille'..back = '14 juillet 1789'..reps = 8..interval = 45..ease = 2.8..dueDate = DateTime.now().add(const Duration(days: 10)),
+      Flashcard()..front = 'Prise de la Bastille'..back = '14 juillet 1789'..reps = 8..interval = 45..stability = 46.5..difficulty = 2.7..ease = 2.8..dueDate = DateTime(2026, 12, 10)..lastReviewed = DateTime(2026, 10, 26),
     ];
     await storage.addCardsToDeck(histCards, deckHist);
 
@@ -237,7 +238,7 @@ void main() {
     reviewProvider.flipCard();
 
     await tester.pumpWidget(_wrapScreen(
-      home: const ReviewScreen(isIntensiveMinutes: true),
+      home: const ReviewScreen(),
       storage: data['storage'],
       deckProvider: data['deckProvider'],
       reviewProvider: reviewProvider,
@@ -264,7 +265,6 @@ void main() {
     await tester.pumpWidget(_wrapScreen(
       home: QcmScreen(
         poolCards: [...japCards, ...trigoCards],
-        isIntensiveMinutes: true,
       ),
       storage: data['storage'],
       deckProvider: data['deckProvider'],

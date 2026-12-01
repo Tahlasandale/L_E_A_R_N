@@ -5,9 +5,11 @@ import 'package:learn_flashcards/models/daily_stats.dart';
 import 'package:learn_flashcards/models/deck.dart';
 import 'package:learn_flashcards/models/flashcard.dart';
 import 'package:learn_flashcards/models/review_item.dart';
+import 'package:learn_flashcards/models/review_log.dart';
 import 'package:learn_flashcards/models/swipe_mapping.dart';
 import 'package:learn_flashcards/providers/settings_provider.dart';
 import 'package:learn_flashcards/providers/stats_provider.dart';
+import 'package:learn_flashcards/services/fsrs_service.dart';
 import 'package:learn_flashcards/services/storage_service.dart';
 
 void main() {
@@ -161,7 +163,7 @@ void main() {
         dailyStatsData: stats.toJson(),
       );
       final decoded = jsonDecode(jsonV3) as Map<String, dynamic>;
-      expect(decoded['version'], 4);
+      expect(decoded['version'], 5);
 
       // Import dans un tout nouveau StorageService + Providers vierges
       final targetDir = Directory.systemTemp.createTempSync('kawaii_migration_target_');
@@ -293,14 +295,14 @@ void main() {
       expect((await storage.getCardsForDeck(decks.first.id)).length, 1);
     });
 
-    test('Snapshot pré-migration crée default.isar.pre_v4.bak avant montée de version', () async {
+    test('Snapshot pré-migration crée default.isar.pre_v5.bak avant montée de version', () async {
       final dummyIsar = File('${tempDir.path}/default.isar')..writeAsStringSync('LEGACY_ISAR_BYTES');
       expect(dummyIsar.existsSync(), isTrue);
 
       final storage = StorageService();
       await storage.runPreMigrationSnapshotIfNeededForTest(tempDir.path);
 
-      final snapshot = File('${tempDir.path}/default.isar.pre_v4.bak');
+      final snapshot = File('${tempDir.path}/default.isar.pre_v5.bak');
       final schemaFile = File('${tempDir.path}/schema_version.json');
 
       expect(snapshot.existsSync(), isTrue);
@@ -505,7 +507,7 @@ void main() {
         },
       );
       final parsed = jsonDecode(exported) as Map<String, dynamic>;
-      expect(parsed['version'], 4);
+      expect(parsed['version'], 5);
 
       final storage2 = StorageService();
       final tempDir2 = Directory.systemTemp.createTempSync('kawaii_v4_restore_');
@@ -528,6 +530,159 @@ void main() {
         expect(restoredCards.first.lapses, 1);
       } finally {
         tempDir2.deleteSync(recursive: true);
+      }
+    });
+
+    test('Upgrade bout-en-bout v1.3.0 -> v1.4.0 : zéro perte de données ni de paramètres', () async {
+      final customSwipe = SwipeMapping.defaults.assign(SwipeDirection.left, 1);
+      // 1. Paramètres v1.3.0 existants sur disque (sans clés v1.4.0)
+      File('${tempDir.path}/app_settings.json').writeAsStringSync(jsonEncode({
+        'desiredRetention': 0.88,
+        'qcmGoodAnswerDuration': 2.0,
+        'dailyNewCardsLimit': 30,
+        'dailyReviewCardsLimit': 80,
+        'bestTimeAttackScore': 510,
+        'cardDirectionMode': 'random',
+        'maxIntervalDays': 240,
+        'swipeMapping': customSwipe.toJson(),
+      }));
+
+      // 2. Sidecar card_stats.json v1.3.0 (avec s/d/l) et backup v4 sans review_logs.json
+      File('${tempDir.path}/card_stats.json').writeAsStringSync(jsonEncode({
+        'economie::van': {'s': 15.2, 'd': 3.9, 'l': 1},
+      }));
+      File('${tempDir.path}/schema_version.json').writeAsStringSync(jsonEncode({'version': 4}));
+      File('${tempDir.path}/vault_backup.json').writeAsStringSync(jsonEncode({
+        'app': 'Kawaii Flashcards',
+        'version': 4,
+        'exportedAt': '2026-12-01T10:00:00.000',
+        'decks': [
+          {
+            'name': 'Economie',
+            'mode': 'longTermDays',
+            'isActive': true,
+            'createdAt': '2026-11-01T10:00:00.000',
+            'cards': [
+              {
+                'front': 'VAN',
+                'back': 'Valeur Actuelle Nette',
+                'reps': 4,
+                'interval': 15.0,
+                'ease': 2.5,
+                'stability': 15.2,
+                'difficulty': 3.9,
+                'lapses': 1,
+                'dueDate': '2026-12-16T00:00:00.000',
+                'lastReviewed': '2026-12-01T00:00:00.000',
+              },
+            ],
+          },
+        ],
+      }));
+
+      final settings = SettingsProvider(customDirectoryPath: tempDir.path);
+      await settings.init();
+
+      expect(settings.desiredRetention, closeTo(0.88, 0.0001));
+      expect(settings.qcmGoodAnswerDuration, closeTo(2.0, 0.001));
+      expect(settings.dailyNewCardsLimit, 30);
+      expect(settings.dailyReviewCardsLimit, 80);
+      expect(settings.bestTimeAttackScore, 510);
+      expect(settings.cardDirectionMode, CardDirectionMode.random);
+      expect(settings.maxIntervalDays, 240);
+      expect(settings.swipeMapping, customSwipe);
+      expect(settings.autoOptimizeFsrs, isTrue);
+      expect(settings.fsrsWeights, FsrsService.defaultWeights);
+      expect(settings.lastOptimizationReport, isNull);
+
+      final storage = StorageService();
+      storage.configureDirectoryForTest(tempDir.path);
+      await storage.loadCardStatsForTest(tempDir.path);
+      await storage.loadReviewLogsForTest(tempDir.path);
+      await storage.runPreMigrationSnapshotIfNeededForTest(tempDir.path);
+      await storage.restoreBestMirrorForTest(tempDir.path);
+
+      expect(File('${tempDir.path}/vault_backup.pre_v5.json').existsSync(), isTrue);
+      final decks = await storage.getAllDecks();
+      expect(decks.length, 1);
+      final cards = await storage.getCardsForDeck(decks.first.id);
+      expect(cards.first.interval, 15.0);
+      expect(cards.first.stability, closeTo(15.2, 0.01));
+      expect(cards.first.difficulty, closeTo(3.9, 0.01));
+      expect(cards.first.lapses, 1);
+      expect(cards.first.dueDate, DateTime(2026, 12, 16));
+      expect(storage.reviewLogCount, 0);
+    });
+
+    test('Backup Universel JSON v5 préserve reviewLogs et paramètres d\'auto-optimisation', () async {
+      final storage = StorageService();
+      storage.configureDirectoryForTest(tempDir.path);
+
+      final deck = await storage.createDeck('OptV5');
+      final card = Flashcard()
+        ..front = 'TCP'
+        ..back = 'Transmission Control Protocol'
+        ..reps = 1
+        ..dueDate = DateTime(2026, 12, 2);
+      await storage.addCardsToDeck([card], deck);
+
+      await storage.appendReviewLog(ReviewLogEntry(
+        cardKey: 'optv5::TCP',
+        timestampMs: DateTime.utc(2026, 12, 1, 10).millisecondsSinceEpoch,
+        rating: 3,
+        elapsedDays: 0.0,
+        prevReps: 0,
+      ));
+      await storage.appendReviewLog(ReviewLogEntry(
+        cardKey: 'optv5::TCP',
+        timestampMs: DateTime.utc(2026, 12, 4, 10).millisecondsSinceEpoch,
+        rating: 4,
+        elapsedDays: 3.0,
+        prevReps: 1,
+      ));
+
+      final customWeights = List<double>.from(FsrsService.defaultWeights);
+      customWeights[2] = 4.5;
+
+      final settings = SettingsProvider(customDirectoryPath: tempDir.path);
+      await settings.applyOptimizationReport(
+        FsrsOptimizationReport(
+          ranAt: DateTime(2026, 12, 6, 12, 0),
+          totalReviewsAnalyzed: 80,
+          multiDayTransitions: 30,
+          logLossBefore: 0.55,
+          logLossAfter: 0.45,
+          rmseBefore: 0.12,
+          rmseAfter: 0.07,
+          improved: true,
+          weights: customWeights,
+        ),
+        sundayKey: '2026-12-06',
+      );
+
+      final exported = await storage.exportFullBackupJson(extraSettings: settings.toJson());
+      final parsed = jsonDecode(exported) as Map<String, dynamic>;
+      expect(parsed['version'], 5);
+      expect((parsed['reviewLogs'] as List).length, 2);
+
+      final targetDir = Directory.systemTemp.createTempSync('kawaii_v5_target_');
+      try {
+        final storage2 = StorageService();
+        storage2.configureDirectoryForTest(targetDir.path);
+        final settings2 = SettingsProvider(customDirectoryPath: targetDir.path);
+
+        await storage2.importFullBackupJson(
+          exported,
+          onSettingsImport: (m) => settings2.importJson(m),
+        );
+
+        expect(storage2.reviewLogCount, 2);
+        expect(storage2.multiDayTransitionCount, 1);
+        expect(settings2.fsrsWeights[2], closeTo(4.5, 0.001));
+        expect(settings2.lastAutoOptimizeSundayKey, '2026-12-06');
+        expect(settings2.lastOptimizationReport?.improved, isTrue);
+      } finally {
+        targetDir.deleteSync(recursive: true);
       }
     });
   });

@@ -26,7 +26,7 @@ void main() {
 
       expect(jsonStr, isNotEmpty);
       final data = jsonDecode(jsonStr) as Map<String, dynamic>;
-      expect(data['version'], 4);
+      expect(data['version'], 5);
       expect(data['app'], 'Kawaii Flashcards');
       expect(data['settings']['desiredRetention'], 0.92);
       expect(data['settings']['qcmGoodAnswerDuration'], 1.5);

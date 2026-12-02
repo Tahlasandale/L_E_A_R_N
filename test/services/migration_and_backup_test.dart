@@ -16,12 +16,23 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   late Directory tempDir;
+  final List<StorageService> activeStorages = [];
+
+  StorageService makeStorage() {
+    final s = StorageService();
+    activeStorages.add(s);
+    return s;
+  }
 
   setUp(() {
     tempDir = Directory.systemTemp.createTempSync('kawaii_migration_test_');
   });
 
-  tearDown(() {
+  tearDown(() async {
+    for (final s in activeStorages) {
+      await s.flushMirrorBackup();
+    }
+    activeStorages.clear();
     if (tempDir.existsSync()) {
       tempDir.deleteSync(recursive: true);
     }
@@ -59,7 +70,7 @@ void main() {
 
   group('Migrations Zéro-Perte & Backup Universel v3', () {
     test('Rétrocompatibilité v2 (format v1.1.7) -> importe 100% sans perte', () async {
-      final storage = StorageService();
+      final storage = makeStorage();
       storage.configureDirectoryForTest(tempDir.path);
 
       final v2Json = jsonEncode({
@@ -129,7 +140,7 @@ void main() {
     });
 
     test('Round-trip v3 complet préserve failTimestamps, dailyStats et limites', () async {
-      final sourceStorage = StorageService();
+      final sourceStorage = makeStorage();
       sourceStorage.configureDirectoryForTest(tempDir.path);
 
       final deck = await sourceStorage.createDeck('Linux', mode: FsrsMode.intensiveMinutes);
@@ -167,9 +178,15 @@ void main() {
 
       // Import dans un tout nouveau StorageService + Providers vierges
       final targetDir = Directory.systemTemp.createTempSync('kawaii_migration_target_');
-      addTearDown(() => targetDir.deleteSync(recursive: true));
+      final targetStorage = makeStorage();
+      addTearDown(() async {
+        await targetStorage.flushMirrorBackup();
+        await sourceStorage.flushMirrorBackup();
+        if (targetDir.existsSync()) {
+          targetDir.deleteSync(recursive: true);
+        }
+      });
 
-      final targetStorage = StorageService();
       targetStorage.configureDirectoryForTest(targetDir.path);
       final targetSettings = SettingsProvider(customDirectoryPath: targetDir.path);
       final targetStats = StatsProvider(customDirectoryPath: targetDir.path);
@@ -179,6 +196,8 @@ void main() {
         onSettingsImport: (s) => targetSettings.importJson(s),
         onStatsImport: (st) => targetStats.importJson(st),
       );
+      await targetStorage.flushMirrorBackup();
+      await sourceStorage.flushMirrorBackup();
 
       final restoredDecks = await targetStorage.getAllDecks();
       expect(restoredDecks.length, 1);
@@ -198,7 +217,7 @@ void main() {
     });
 
     test('Anti-Wipe Shield empêche une base vide d\'écraser vault_backup.json', () async {
-      final storage = StorageService();
+      final storage = makeStorage();
       storage.configureDirectoryForTest(tempDir.path);
 
       final deck = await storage.createDeck('Important');
@@ -213,7 +232,7 @@ void main() {
       expect(beforeContent, contains('Important'));
 
       // Nouveau StorageService vide pointant sur le même dossier
-      final emptyStorage = StorageService();
+      final emptyStorage = makeStorage();
       emptyStorage.configureDirectoryForTest(tempDir.path);
       final wrote = await emptyStorage.writeMirrorBackupNow(allowEmptyOverwrite: false);
 
@@ -228,7 +247,7 @@ void main() {
     });
 
     test('Écritures concurrentes sérialisées + rotation .prev.json sans corruption', () async {
-      final storage = StorageService();
+      final storage = makeStorage();
       storage.configureDirectoryForTest(tempDir.path);
 
       final deck = await storage.createDeck('Concurrence');
@@ -262,7 +281,7 @@ void main() {
     });
 
     test('Récupération multi-sources choisit .prev.json si vault_backup.json est corrompu', () async {
-      final storage = StorageService();
+      final storage = makeStorage();
       storage.configureDirectoryForTest(tempDir.path);
 
       // Écrire un backup valide dans .prev.json et un JSON tronqué dans vault_backup.json
@@ -299,7 +318,7 @@ void main() {
       final dummyIsar = File('${tempDir.path}/default.isar')..writeAsStringSync('LEGACY_ISAR_BYTES');
       expect(dummyIsar.existsSync(), isTrue);
 
-      final storage = StorageService();
+      final storage = makeStorage();
       await storage.runPreMigrationSnapshotIfNeededForTest(tempDir.path);
 
       final snapshot = File('${tempDir.path}/default.isar.pre_v5.bak');
@@ -313,7 +332,7 @@ void main() {
     });
 
     test('Fusion intelligente dailyStats conserve le max par jour et merge failTimestamps', () async {
-      final storage = StorageService();
+      final storage = makeStorage();
       storage.configureDirectoryForTest(tempDir.path);
 
       final deck = await storage.createDeck('Merge');
@@ -448,7 +467,7 @@ void main() {
       expect(settings.swipeMapping, SwipeMapping.defaults);
 
       // Rechargement StorageService + migration v3 -> v4
-      final storage = StorageService();
+      final storage = makeStorage();
       storage.configureDirectoryForTest(tempDir.path);
       await storage.loadCardStatsForTest(tempDir.path);
       await storage.runPreMigrationSnapshotIfNeededForTest(tempDir.path);
@@ -481,7 +500,7 @@ void main() {
     });
 
     test('Backup Universel JSON v4 préserve stability, difficulty, lapses, maxIntervalDays et swipeMapping', () async {
-      final storage = StorageService();
+      final storage = makeStorage();
       storage.configureDirectoryForTest(tempDir.path);
 
       final deck = await storage.createDeck('FSRS v4');
@@ -509,7 +528,7 @@ void main() {
       final parsed = jsonDecode(exported) as Map<String, dynamic>;
       expect(parsed['version'], 5);
 
-      final storage2 = StorageService();
+      final storage2 = makeStorage();
       final tempDir2 = Directory.systemTemp.createTempSync('kawaii_v4_restore_');
       try {
         storage2.configureDirectoryForTest(tempDir2.path);
@@ -529,6 +548,8 @@ void main() {
         expect(restoredCards.first.difficulty, closeTo(4.2, 0.001));
         expect(restoredCards.first.lapses, 1);
       } finally {
+        await storage2.flushMirrorBackup();
+        await storage.flushMirrorBackup();
         tempDir2.deleteSync(recursive: true);
       }
     });
@@ -595,7 +616,7 @@ void main() {
       expect(settings.fsrsWeights, FsrsService.defaultWeights);
       expect(settings.lastOptimizationReport, isNull);
 
-      final storage = StorageService();
+      final storage = makeStorage();
       storage.configureDirectoryForTest(tempDir.path);
       await storage.loadCardStatsForTest(tempDir.path);
       await storage.loadReviewLogsForTest(tempDir.path);
@@ -615,7 +636,7 @@ void main() {
     });
 
     test('Backup Universel JSON v5 préserve reviewLogs et paramètres d\'auto-optimisation', () async {
-      final storage = StorageService();
+      final storage = makeStorage();
       storage.configureDirectoryForTest(tempDir.path);
 
       final deck = await storage.createDeck('OptV5');
@@ -666,8 +687,8 @@ void main() {
       expect((parsed['reviewLogs'] as List).length, 2);
 
       final targetDir = Directory.systemTemp.createTempSync('kawaii_v5_target_');
+      final storage2 = makeStorage();
       try {
-        final storage2 = StorageService();
         storage2.configureDirectoryForTest(targetDir.path);
         final settings2 = SettingsProvider(customDirectoryPath: targetDir.path);
 
@@ -682,6 +703,8 @@ void main() {
         expect(settings2.lastAutoOptimizeSundayKey, '2026-12-06');
         expect(settings2.lastOptimizationReport?.improved, isTrue);
       } finally {
+        await storage2.flushMirrorBackup();
+        await storage.flushMirrorBackup();
         targetDir.deleteSync(recursive: true);
       }
     });
@@ -781,7 +804,7 @@ void main() {
       expect(reloaded.minCardsForStreak, 10);
       expect(reloaded.dailyMinNewCards, 4);
 
-      final storage = StorageService();
+      final storage = makeStorage();
       storage.configureDirectoryForTest(tempDir.path);
       await storage.loadCardStatsForTest(tempDir.path);
       await storage.loadReviewLogsForTest(tempDir.path);
@@ -792,6 +815,7 @@ void main() {
       final cards = await storage.getCardsForDeck(decks.first.id);
       expect(cards.first.stability, closeTo(8.5, 0.01));
       expect(cards.first.interval, 8.0);
+      await storage.flushMirrorBackup();
     });
   });
 }

@@ -4,25 +4,29 @@ Ce document définit les règles strictes de conception, de développement, de t
 
 ---
 
-## 1. Priorité Fonctionnelle Absolue : Migrations Zéro-Perte
+## 1. Priorité Fonctionnelle Absolue : Migrations Zéro-Perte (Données & Paramètres)
 
-Dans une application de répétition espacée, **perdre la progression FSRS, les cartes ou les paquets lors d'une mise à jour APK est un échec critique**.
+Dans une application de répétition espacée, **perdre les cartes, paquets, progressions FSRS, historiques de révisions ou paramètres utilisateur lors d'une mise à jour APK est un échec critique inacceptable**. **Aucune donnée ni aucun paramètre précédent ne doit jamais être perdu lors d'une mise à jour.**
 
-### Règles impératives de persistance & migration
+### Règles impératives de persistance, rétrocompatibilité & installation
 1. **Compatibilité binaire Isar préservée à 100 %** :
    - **Ne jamais modifier** les champs persistés, index (`@Index`), enums persistés (`@enumerated`) ni les fichiers générés `lib/models/deck.g.dart` et `lib/models/flashcard.g.dart` sans une stratégie de migration Isar explicite et testée sur une vraie base existante.
-   - Les nouvelles métadonnées évolutives (ex. `failTimestamps`, statistiques quotidiennes, préférences de session) doivent utiliser `@ignore` côté modèle et être persistées dans des **sidecars JSON atomiques** (`card_stats.json`, `daily_stats.json`, `app_settings.json`, `streak_data.json`) ainsi que dans le **Backup Universel JSON v3**.
-2. **Écritures atomiques & File sérialisée** :
+   - Les nouvelles métadonnées et préférences évolutives (ex. `failTimestamps`, statistiques quotidiennes, logs FSRS `review_logs.json`, paramètres Time Attack / swipes / auto-optimisation / seuils quotidiens) doivent utiliser `@ignore` côté modèle Isar et être persistées dans des **sidecars JSON atomiques** (`card_stats.json`, `daily_stats.json`, `review_logs.json`, `app_settings.json`, `streak_data.json`) ainsi que dans le **Backup Universel JSON v5**.
+   - Toute nouvelle clé ajoutée dans un sidecar JSON doit être **strictement additive et optionnelle** à la lecture (`fromJson`), avec valeur par défaut sûre, sans jamais écraser ni ignorer les clés existantes (poids FSRS personnalisés, rapports d'optimisation, swipes, quotas, etc.).
+2. **Installation / Mise à jour Android (APK) sans désinstallation** :
+   - **Ne jamais modifier** `applicationId` (`com.kawaii.learn_flashcards`) ni la signature release (`kawaii-release.keystore`) dans `android/app/build.gradle.kts`, afin que l'installation d'une nouvelle APK s'effectue toujours en mise à jour par-dessus l'ancienne sans désinstallation.
+   - Toujours incrémenter strictement `+build` (`versionCode`) dans `pubspec.yaml` à chaque release.
+3. **Écritures atomiques & File sérialisée** :
    - Toute écriture JSON sur disque doit passer par un fichier temporaire (`.tmp` + `flush: true`) suivi d'un `rename()` atomique.
    - Les écritures du miroir `vault_backup.json` passent obligatoirement par une file sérialisée coalescente (`_enqueueMirrorBackup` / `flushMirrorBackup`) pour éliminer toute race condition.
    - Avant chaque remplacement de `vault_backup.json`, conserver la version précédente valide dans `vault_backup.prev.json`.
-3. **Bouclier Anti-Écrasement (*Anti-Wipe Shield*)** :
+4. **Bouclier Anti-Écrasement (*Anti-Wipe Shield*)** :
    - Une base vide (`0` paquet) ne doit **jamais** écraser un fichier `vault_backup.json` existant non vide, sauf suppression explicite du dernier paquet par l'utilisateur (`allowEmptyOverwrite: true`).
-4. **Garde Pré-Migration & Récupération Multi-Sources** :
-   - Au démarrage (`StorageService.init`), vérifier `schema_version.json`. Avant toute montée de version, créer un snapshot de sûreté (`default.isar.pre_v3.bak` et `vault_backup.pre_v3.json`).
+5. **Garde Pré-Migration & Récupération Multi-Sources** :
+   - Au démarrage (`StorageService.init`), vérifier `schema_version.json`. Avant toute montée de version, créer un snapshot de sûreté (`default.isar.pre_vX.bak` et `vault_backup.pre_vX.json`).
    - En cas d'échec d'ouverture Isar même après suppression de `default.isar.lock`, mettre `default.isar` en quarantaine (`.quarantine_<ts>.bak` — **jamais de suppression destructive**) puis restaurer depuis le **meilleur backup valide** (`vault_backup.json`, `vault_backup.prev.json`, `Download/KawaiiFlashcards/vault_backup.json`, `extDir/vault_backup.json`) classé par richesse (`cartes × 1000 + reps × 10 + paquets`).
-5. **Rétrocompatibilité des backups** :
-   - `importFullBackupJson` doit toujours accepter les backups **v1, v2 et v3** et fusionner de façon non destructive (union des `failTimestamps`, max des compteurs `dailyStats`, mise à jour FSRS uniquement si plus récent).
+6. **Rétrocompatibilité des backups (`v1 → v5`)** :
+   - `importFullBackupJson` et le chargeur des sidecars doivent toujours accepter les backups **v1, v2, v3, v4 et v5** et fusionner de façon non destructive (union des `failTimestamps` et `reviewLogs`, max des compteurs `dailyStats`, préservation des réglages existants, mise à jour FSRS uniquement si plus récent).
 
 ---
 
@@ -39,11 +43,11 @@ Avant d'écrire du code pour toute nouvelle fonctionnalité :
 
 1. **Tests d'abord** : pour chaque pilier fonctionnel ou correctif, écrire les tests ciblés en premier, puis implémenter jusqu'au vert.
 2. **Couverture obligatoire des migrations et invariants** :
-   - Tests de rétrocompatibilité JSON (v1/v2 → v3), round-trip complet, fusion non destructive, Anti-Wipe Shield, concurrence d'écriture (≥ 20 mutations parallèles), récupération sur backup corrompu, snapshot pré-migration.
+   - Tests de rétrocompatibilité JSON (v1–v4 → v5), round-trip complet (paramètres + `reviewLogs` + cartes), fusion non destructive, Anti-Wipe Shield, concurrence d'écriture (≥ 20 mutations parallèles), récupération sur backup corrompu, snapshot pré-migration.
    - Tests calendaires sur `DateTime.utc(y, m, d)` pour garantir l'immunité aux changements d'heure (DST 23h/25h) et reculs d'horloge.
    - Tests widgets anti-régression (ex. zéro spoiler du verso au changement de `cardKey` sur `FlipCard3D`, gestes 4 directions, Timer & FSRS en Time Attack, Boss Duel).
 3. **Règle `FakeAsync` dans `testWidgets`** :
-   - Ne **jamais** exécuter de vraies écritures `dart:io` asynchrones dans `testWidgets` (risque de blocage sous `FakeAsync`). Utiliser le mode mémoire de `StorageService()` dans `testWidgets` et tester toute la persistance disque dans des `test()` purs avec `Directory.systemTemp.createTempSync()`.
+   - Ne **jamais** exécuter de vraies écritures `dart:io` asynchrones ni appeler `getApplicationDocumentsDirectory()` dans `testWidgets` (risque de blocage sous `FakeAsync`). Utiliser le mode mémoire de `StorageService()` ainsi que `enablePersistence: false` sur `SettingsProvider` / `StreakProvider` / `StatsProvider` dans `testWidgets`, et tester toute la persistance disque dans des `test()` purs avec `Directory.systemTemp.createTempSync()`.
 4. **Porte de validation locale obligatoire avant commit/push** :
    - `/home/bison/dev/flutter/bin/flutter analyze --no-pub` → **0 erreur, 0 warning**.
    - `/home/bison/dev/flutter/bin/flutter test --update-goldens test/screenshots/generate_screenshots_test.dart` si l'UI a évolué (supprimer tout dossier `test/screenshots/failures/` résiduel).

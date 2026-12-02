@@ -160,13 +160,15 @@ class ReviewProvider with ChangeNotifier {
     notifyListeners();
   }
 
-  /// Initialise la file d'attente pour la session
+  /// Initialise la file d'attente pour la session.
+  /// `prioritizeNewCardsCount` épingle les N premières nouvelles cartes garanties tout en tête (sur cerveau frais).
   void initSession({
     List<Flashcard>? cards,
     List<ReviewItem>? items,
     bool isRandomOrder = false,
     CardDirectionMode directionMode = CardDirectionMode.normal,
     FsrsMode defaultMode = FsrsMode.longTermDays,
+    int prioritizeNewCardsCount = 0,
   }) {
     _isBossMode = false;
     _bossInitialCount = 0;
@@ -201,12 +203,25 @@ class ReviewProvider with ChangeNotifier {
       }
     }
 
-    if (isRandomOrder) {
-      queue.shuffle(_rng);
+    if (prioritizeNewCardsCount > 0 && queue.isNotEmpty) {
+      final int pinCount = min(prioritizeNewCardsCount, queue.length);
+      final pinned = queue.sublist(0, pinCount);
+      final rest = queue.sublist(pinCount);
+      if (isRandomOrder) {
+        pinned.shuffle(_rng);
+        rest.shuffle(_rng);
+      } else {
+        rest.sort((a, b) => a.card.dueDate.compareTo(b.card.dueDate));
+      }
+      _reviewQueue = [...pinned, ...rest];
     } else {
-      queue.sort((a, b) => a.card.dueDate.compareTo(b.card.dueDate));
+      if (isRandomOrder) {
+        queue.shuffle(_rng);
+      } else {
+        queue.sort((a, b) => a.card.dueDate.compareTo(b.card.dueDate));
+      }
+      _reviewQueue = queue;
     }
-    _reviewQueue = queue;
 
     notifyListeners();
   }
@@ -298,6 +313,7 @@ class ReviewProvider with ChangeNotifier {
     int maxIntervalDays = 365,
     List<double>? fsrsWeights,
     String source = 'review',
+    int minCardsForStreak = 1,
     StorageService? storage,
     StreakProvider? streakProvider,
     StatsProvider? statsProvider,
@@ -356,11 +372,15 @@ class ReviewProvider with ChangeNotifier {
         source: source,
       ),
     );
-    streakProvider?.recordReview(nowOverride: ref);
     statsProvider?.recordReview(
       rating: rating,
       wasNewCard: wasNewCard,
       nowOverride: ref,
+    );
+    streakProvider?.recordReview(
+      nowOverride: ref,
+      todayReviewedCount: statsProvider?.getStatsForDate(ref).reviewedCount ?? 1,
+      minCardsForStreak: minCardsForStreak,
     );
 
     _currentIndex++;
@@ -376,6 +396,7 @@ class ReviewProvider with ChangeNotifier {
     double desiredRetention = 0.90,
     int maxIntervalDays = 365,
     List<double>? fsrsWeights,
+    int minCardsForStreak = 1,
     StorageService? storage,
     StreakProvider? streakProvider,
     StatsProvider? statsProvider,
@@ -480,7 +501,14 @@ class ReviewProvider with ChangeNotifier {
         source: 'boss',
       ),
     );
-    streakProvider?.recordReview(nowOverride: ref);
+    streakProvider?.recordReview(
+      nowOverride: ref,
+      todayReviewedCount: max(
+        1,
+        (statsProvider?.getStatsForDate(ref).reviewedCount ?? 0) + 1,
+      ),
+      minCardsForStreak: minCardsForStreak,
+    );
     if (isBossDefeated) {
       statsProvider?.recordBossVictory(nowOverride: ref);
     }

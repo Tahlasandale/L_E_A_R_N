@@ -685,5 +685,113 @@ void main() {
         targetDir.deleteSync(recursive: true);
       }
     });
+
+    test('Upgrade bout-en-bout v1.4.0 -> v1.5.0 : zéro perte de données ni de paramètres', () async {
+      final customSwipe = SwipeMapping.defaults.assign(SwipeDirection.left, 1);
+      final customWeights = List<double>.from(FsrsService.defaultWeights);
+      customWeights[2] = 4.25;
+
+      // 1. Paramètres v1.4.0 complets sur disque (sans champs v1.5.0)
+      File('${tempDir.path}/app_settings.json').writeAsStringSync(jsonEncode({
+        'desiredRetention': 0.91,
+        'qcmGoodAnswerDuration': 1.5,
+        'dailyNewCardsLimit': 25,
+        'dailyReviewCardsLimit': 70,
+        'bestTimeAttackScore': 640,
+        'cardDirectionMode': 'normal',
+        'maxIntervalDays': 300,
+        'swipeMapping': customSwipe.toJson(),
+        'fsrsWeights': customWeights,
+        'autoOptimizeFsrs': false,
+        'lastAutoOptimizeSundayKey': '2026-11-29',
+      }));
+
+      // 2. review_logs.json + card_stats.json + vault_backup.json v5 existants
+      File('${tempDir.path}/review_logs.json').writeAsStringSync(jsonEncode([
+        {
+          'c': 'eco::pib',
+          't': DateTime.utc(2026, 12, 1, 10).millisecondsSinceEpoch,
+          'r': 3,
+          'e': 0.0,
+          'p': 0,
+          's': 'review',
+        },
+      ]));
+      File('${tempDir.path}/card_stats.json').writeAsStringSync(jsonEncode({
+        'eco::pib': {'s': 8.5, 'd': 4.1, 'l': 0},
+      }));
+      File('${tempDir.path}/schema_version.json').writeAsStringSync(jsonEncode({'version': 5}));
+      File('${tempDir.path}/vault_backup.json').writeAsStringSync(jsonEncode({
+        'app': 'Kawaii Flashcards',
+        'version': 5,
+        'exportedAt': '2026-12-01T18:00:00.000',
+        'decks': [
+          {
+            'name': 'Eco',
+            'mode': 'longTermDays',
+            'isActive': true,
+            'createdAt': '2026-11-10T10:00:00.000',
+            'cards': [
+              {
+                'front': 'PIB',
+                'back': 'Produit Intérieur Brut',
+                'reps': 3,
+                'interval': 8.0,
+                'ease': 2.5,
+                'stability': 8.5,
+                'difficulty': 4.1,
+                'lapses': 0,
+                'dueDate': '2026-12-09T00:00:00.000',
+                'lastReviewed': '2026-12-01T00:00:00.000',
+              },
+            ],
+          },
+        ],
+      }));
+
+      final settings = SettingsProvider(customDirectoryPath: tempDir.path);
+      await settings.init();
+
+      // Paramètres v1.4.0 100 % préservés
+      expect(settings.desiredRetention, closeTo(0.91, 0.001));
+      expect(settings.dailyNewCardsLimit, 25);
+      expect(settings.dailyReviewCardsLimit, 70);
+      expect(settings.maxIntervalDays, 300);
+      expect(settings.swipeMapping, customSwipe);
+      expect(settings.fsrsWeights[2], closeTo(4.25, 0.001));
+      expect(settings.autoOptimizeFsrs, isFalse);
+      expect(settings.lastAutoOptimizeSundayKey, '2026-11-29');
+
+      // Nouveaux paramètres v1.5.0 initialisés aux défauts sûrs
+      expect(settings.timeAttackInitialSeconds, 120);
+      expect(settings.timeAttackBonusSeconds, 10);
+      expect(settings.minCardsForStreak, 1);
+      expect(settings.dailyMinNewCards, 0);
+
+      // Après modification v1.5.0 -> round-trip JSON préservé
+      await settings.setTimeAttackInitialSeconds(90);
+      await settings.setTimeAttackBonusSeconds(5);
+      await settings.setMinCardsForStreak(10);
+      await settings.setDailyMinNewCards(4);
+
+      final reloaded = SettingsProvider(customDirectoryPath: tempDir.path);
+      await reloaded.init();
+      expect(reloaded.timeAttackInitialSeconds, 90);
+      expect(reloaded.timeAttackBonusSeconds, 5);
+      expect(reloaded.minCardsForStreak, 10);
+      expect(reloaded.dailyMinNewCards, 4);
+
+      final storage = StorageService();
+      storage.configureDirectoryForTest(tempDir.path);
+      await storage.loadCardStatsForTest(tempDir.path);
+      await storage.loadReviewLogsForTest(tempDir.path);
+      await storage.restoreBestMirrorForTest(tempDir.path);
+
+      expect(storage.reviewLogCount, 1);
+      final decks = await storage.getAllDecks();
+      final cards = await storage.getCardsForDeck(decks.first.id);
+      expect(cards.first.stability, closeTo(8.5, 0.01));
+      expect(cards.first.interval, 8.0);
+    });
   });
 }

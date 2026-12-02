@@ -55,5 +55,31 @@ void main() {
         SwipeMapping.defaults,
       );
     });
+
+    test('Option Aucun (0) désactive uniquement la direction ciblée ou toutes les directions', () {
+      const m = SwipeMapping.defaults;
+      final noLeft = m.assign(SwipeDirection.left, SwipeMapping.noneRating);
+
+      expect(noLeft.left, 0);
+      expect(noLeft.right, 3);
+      expect(noLeft.up, 4);
+      expect(noLeft.down, 1);
+      expect(noLeft.arrowForRating(2), '');
+      expect(noLeft.directionForRating(2), isNull);
+      expect(noLeft.isAllDisabled, isFalse);
+
+      // Re-mapper une autre direction sur 0 fonctionne aussi (multiples 0 autorisés)
+      final noLeftOrDown = noLeft.assign(SwipeDirection.down, 0);
+      expect(noLeftOrDown.left, 0);
+      expect(noLeftOrDown.down, 0);
+
+      // Round-trip JSON avec multiples 0
+      final decoded = SwipeMapping.fromJson(noLeftOrDown.toJson());
+      expect(decoded, noLeftOrDown);
+
+      // SwipeMapping.disabled
+      expect(SwipeMapping.disabled.isAllDisabled, isTrue);
+      expect(SwipeMapping.disabled.arrowForRating(3), '');
+    });
   });
 }

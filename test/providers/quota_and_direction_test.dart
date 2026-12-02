@@ -4,6 +4,7 @@ import 'package:learn_flashcards/models/deck.dart';
 import 'package:learn_flashcards/models/flashcard.dart';
 import 'package:learn_flashcards/models/review_item.dart';
 import 'package:learn_flashcards/providers/deck_provider.dart';
+import 'package:learn_flashcards/providers/review_provider.dart';
 import 'package:learn_flashcards/services/storage_service.dart';
 
 void main() {
@@ -185,6 +186,79 @@ void main() {
       expect(lines.length, 2);
       expect(lines[0], 'Q1,A1');
       expect(lines[1], 'Q2,A2');
+    });
+  });
+
+  group('Minimum de nouvelles cartes / jour (début de session sur cerveau frais)', () {
+    test('Garantit dailyMinNewCards devant les révisions en retard et gère le manque de nouvelles cartes', () async {
+      final storage = StorageService();
+      final deck = await storage.createDeck('CerveauFrais', mode: FsrsMode.longTermDays);
+      final now = DateTime(2026, 12, 2, 9, 0);
+
+      await storage.addCardsToDeck([
+        for (int i = 0; i < 60; i++)
+          Flashcard()
+            ..id = i + 1
+            ..front = 'Rev $i'
+            ..back = 'AR $i'
+            ..reps = 3
+            ..dueDate = DateTime(2026, 11, 20).add(Duration(minutes: i)),
+        for (int i = 0; i < 10; i++)
+          Flashcard()
+            ..id = 100 + i
+            ..front = 'New $i'
+            ..back = 'AN $i'
+            ..reps = 0
+            ..dueDate = DateTime(2026, 12, 2),
+      ], deck);
+
+      final deckProvider = DeckProvider(storage);
+      await deckProvider.loadDecks();
+
+      // Malgré 60 révisions en retard (> plafond 50), 5 nouvelles cartes sont garanties en tête !
+      final selected = deckProvider.getDailyDueCardsForSelected(
+        dailyNewCardsLimit: 20,
+        dailyReviewCardsLimit: 50,
+        todayNewCardsCount: 0,
+        todayReviewedCount: 0,
+        dailyMinNewCards: 5,
+        now: now,
+      );
+
+      expect(selected.length, 50);
+      expect(selected.take(5).every((c) => c.reps == 0), isTrue);
+      expect(selected.where((c) => c.reps == 0).length, 5);
+      expect(selected.where((c) => c.reps > 0).length, 45);
+
+      // En ReviewProvider.initSession, ces 5 nouvelles cartes restent épinglées tout en tête
+      // même si les révisions ont une dueDate plus ancienne ou si isRandomOrder == true !
+      final review = ReviewProvider(random: Random(7));
+      review.initSession(
+        items: deckProvider.buildReviewItems(selected),
+        isRandomOrder: false,
+        prioritizeNewCardsCount: 5,
+      );
+      expect(review.reviewQueue.take(5).every((c) => c.reps == 0), isTrue);
+
+      review.initSession(
+        items: deckProvider.buildReviewItems(selected),
+        isRandomOrder: true,
+        prioritizeNewCardsCount: 5,
+      );
+      expect(review.reviewQueue.take(5).every((c) => c.reps == 0), isTrue);
+
+      // Si min demandé = 15 mais seulement 10 nouvelles dispos -> prend les 10 nouvelles + 40 révisions sans erreur
+      final fallbackSelected = deckProvider.getDailyDueCardsForSelected(
+        dailyNewCardsLimit: 20,
+        dailyReviewCardsLimit: 50,
+        todayNewCardsCount: 0,
+        todayReviewedCount: 0,
+        dailyMinNewCards: 15,
+        now: now,
+      );
+      expect(fallbackSelected.length, 50);
+      expect(fallbackSelected.where((c) => c.reps == 0).length, 10);
+      expect(fallbackSelected.where((c) => c.reps > 0).length, 40);
     });
   });
 }

@@ -161,5 +161,39 @@ void main() {
       autumnStreak.checkStreakStatus(nowOverride: DateTime(2026, 10, 24, 12, 0));
       expect(autumnStreak.currentStreak, 2);
     });
+
+    test('Validation streak configurable : requiert minCardsForStreak cartes et ne révoque pas une journée déjà validée', () async {
+      final streak = StreakProvider(enablePersistence: false);
+      final day1 = DateTime(2026, 12, 2, 10, 0);
+
+      // Cartes 1..4 sur un seuil de 5 -> série non validée
+      for (int count = 1; count <= 4; count++) {
+        await streak.recordReview(
+          nowOverride: day1,
+          todayReviewedCount: count,
+          minCardsForStreak: 5,
+        );
+        expect(streak.currentStreak, 0);
+        expect(streak.reviewedToday, isFalse);
+      }
+
+      // Carte 5 -> seuil atteint, la streak passe à 1 !
+      await streak.recordReview(
+        nowOverride: day1,
+        todayReviewedCount: 5,
+        minCardsForStreak: 5,
+      );
+      expect(streak.currentStreak, 1);
+      expect(streak.reviewedToday, isTrue);
+
+      // Si l'utilisateur monte le seuil à 20 plus tard le même jour, la journée validée reste acquise
+      await streak.recordReview(
+        nowOverride: day1,
+        todayReviewedCount: 6,
+        minCardsForStreak: 20,
+      );
+      expect(streak.currentStreak, 1);
+      expect(streak.reviewedToday, isTrue);
+    });
   });
 }

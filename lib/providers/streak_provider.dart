@@ -8,8 +8,12 @@ import 'package:path_provider/path_provider.dart';
 /// Tous les calculs calendaires utilisent `DateTime.utc(y, m, d)` pour éviter tout bug DST (23h/25h).
 class StreakProvider with ChangeNotifier {
   final String? customDirectoryPath;
+  final bool enablePersistence;
 
-  StreakProvider({this.customDirectoryPath});
+  StreakProvider({
+    this.customDirectoryPath,
+    this.enablePersistence = true,
+  });
 
   int _currentStreak = 0;
   int _bestStreak = 0;
@@ -24,6 +28,7 @@ class StreakProvider with ChangeNotifier {
   bool get isAtRisk => _isAtRisk;
 
   Future<String?> _resolveDirPath() async {
+    if (!enablePersistence) return null;
     if (customDirectoryPath != null) return customDirectoryPath;
     if (kIsWeb) return null;
     try {
@@ -104,10 +109,34 @@ class StreakProvider with ChangeNotifier {
     }
   }
 
-  /// Enregistre une révision effectuée aujourd'hui
-  Future<void> recordReview({DateTime? nowOverride}) async {
+  /// Enregistre une révision effectuée aujourd'hui et valide la streak dès que `todayReviewedCount >= minCardsForStreak`.
+  Future<void> recordReview({
+    DateTime? nowOverride,
+    int todayReviewedCount = 1,
+    int minCardsForStreak = 1,
+  }) async {
     final now = nowOverride ?? DateTime.now();
     final today = _utcDay(now);
+    final threshold = minCardsForStreak < 1 ? 1 : minCardsForStreak;
+
+    if (_lastReviewDate != null) {
+      final last = _utcDay(_lastReviewDate!);
+      final diff = today.difference(last).inDays;
+      if (diff <= 0) {
+        // Journée déjà validée : ne jamais révoquer ni ré-incrémenter
+        _reviewedToday = true;
+        _isAtRisk = false;
+        notifyListeners();
+        return;
+      }
+    }
+
+    if (todayReviewedCount < threshold) {
+      // Seuil minimal quotidien non encore atteint : la journée reste en attente
+      _reviewedToday = false;
+      notifyListeners();
+      return;
+    }
 
     if (_lastReviewDate == null) {
       _currentStreak = 1;
@@ -115,13 +144,7 @@ class StreakProvider with ChangeNotifier {
       final last = _utcDay(_lastReviewDate!);
       final diff = today.difference(last).inDays;
 
-      if (diff <= 0) {
-        // Déjà révisé aujourd'hui (ou horloge reculée), ne pas ré-incrémenter
-        _reviewedToday = true;
-        _isAtRisk = false;
-        notifyListeners();
-        return;
-      } else if (diff == 1 || diff == 2) {
+      if (diff == 1 || diff == 2) {
         // Hier ou avant-hier (1 jour sauté pardonné) : la série continue !
         _currentStreak += 1;
       } else {

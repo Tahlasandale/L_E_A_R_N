@@ -9,8 +9,12 @@ import '../models/daily_stats.dart';
 /// heatmap d'activité style GitHub, Boss vaincus et record Time Attack.
 class StatsProvider with ChangeNotifier {
   final String? customDirectoryPath;
+  final bool enablePersistence;
 
-  StatsProvider({this.customDirectoryPath});
+  StatsProvider({
+    this.customDirectoryPath,
+    this.enablePersistence = true,
+  });
 
   final Map<String, DailyStatsEntry> _entries = {};
   int _allTimeBestTimeAttackScore = 0;
@@ -19,6 +23,7 @@ class StatsProvider with ChangeNotifier {
   int get allTimeBestTimeAttackScore => _allTimeBestTimeAttackScore;
 
   Future<String?> _resolveDirPath() async {
+    if (!enablePersistence) return null;
     if (customDirectoryPath != null) return customDirectoryPath;
     if (kIsWeb) return null;
     try {

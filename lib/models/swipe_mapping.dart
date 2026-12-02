@@ -9,18 +9,21 @@ enum SwipeDirection {
   right,
 }
 
-/// Configuration bijective associant les 4 directions de swipe aux 4 notes FSRS :
+/// Configuration des gestes de swipe associée aux 4 notes FSRS (+ `0 = Aucun`) :
+/// - 0 : Aucun (geste désactivé pour cette direction)
 /// - 1 : À revoir
 /// - 2 : Trop dur
 /// - 3 : Je sais
 /// - 4 : Trop facile
 ///
-/// Valeurs par défaut (v1.3.0) :
+/// Valeurs par défaut (v1.3.0+) :
 /// - Droite (→) : 3 (Je sais)
 /// - Gauche (←) : 2 (Trop dur)
 /// - Haut (↑)   : 4 (Trop facile)
 /// - Bas (↓)    : 1 (À revoir)
 class SwipeMapping {
+  static const int noneRating = 0;
+
   final int up;
   final int down;
   final int left;
@@ -40,6 +43,15 @@ class SwipeMapping {
     right: 3,
   );
 
+  static const SwipeMapping disabled = SwipeMapping(
+    up: 0,
+    down: 0,
+    left: 0,
+    right: 0,
+  );
+
+  bool get isAllDisabled => up == 0 && down == 0 && left == 0 && right == 0;
+
   int ratingFor(SwipeDirection dir) {
     switch (dir) {
       case SwipeDirection.up:
@@ -53,15 +65,19 @@ class SwipeMapping {
     }
   }
 
-  SwipeDirection directionForRating(int rating) {
+  SwipeDirection? directionForRating(int rating) {
+    if (rating <= 0) return null;
     if (up == rating) return SwipeDirection.up;
     if (down == rating) return SwipeDirection.down;
     if (left == rating) return SwipeDirection.left;
     if (right == rating) return SwipeDirection.right;
-    return defaults.directionForRating(rating);
+    return null;
   }
 
-  String arrowForRating(int rating) => arrowForDirection(directionForRating(rating));
+  String arrowForRating(int rating) {
+    final dir = directionForRating(rating);
+    return dir == null ? '' : arrowForDirection(dir);
+  }
 
   static String arrowForDirection(SwipeDirection dir) {
     switch (dir) {
@@ -89,10 +105,11 @@ class SwipeMapping {
     }
   }
 
-  /// Assigne [newRating] (1..4) à [dir] en préservant la bijection :
-  /// la direction qui possédait précédemment [newRating] récupère l'ancienne note de [dir].
+  /// Assigne [newRating] (`0..4`) à [dir] en préservant l'unicité des notes actives (`1..4`) :
+  /// - `0` (Aucun) désactive uniquement [dir] sans toucher aux autres directions.
+  /// - `1..4` échange avec l'éventuelle direction qui possédait déjà [newRating].
   SwipeMapping assign(SwipeDirection dir, int newRating) {
-    if (newRating < 1 || newRating > 4) return this;
+    if (newRating < 0 || newRating > 4) return this;
     final oldRating = ratingFor(dir);
     if (oldRating == newRating) return this;
 
@@ -103,13 +120,17 @@ class SwipeMapping {
       SwipeDirection.right: right,
     };
 
-    for (final entry in map.entries) {
-      if (entry.value == newRating) {
-        map[entry.key] = oldRating;
-        break;
+    if (newRating == noneRating) {
+      map[dir] = noneRating;
+    } else {
+      for (final entry in map.entries) {
+        if (entry.value == newRating) {
+          map[entry.key] = oldRating;
+          break;
+        }
       }
+      map[dir] = newRating;
     }
-    map[dir] = newRating;
 
     return SwipeMapping(
       up: map[SwipeDirection.up]!,
@@ -121,6 +142,8 @@ class SwipeMapping {
 
   static String ratingLabel(int rating) {
     switch (rating) {
+      case 0:
+        return 'Aucun';
       case 1:
         return 'À revoir';
       case 2:
@@ -136,6 +159,8 @@ class SwipeMapping {
 
   static String ratingOverlayLabel(int rating) {
     switch (rating) {
+      case 0:
+        return '';
       case 1:
         return 'À REVOIR 😭';
       case 2:
@@ -151,6 +176,8 @@ class SwipeMapping {
 
   static String ratingEmoji(int rating) {
     switch (rating) {
+      case 0:
+        return '🚫';
       case 1:
         return '😭';
       case 2:
@@ -166,6 +193,8 @@ class SwipeMapping {
 
   static Color ratingColor(int rating) {
     switch (rating) {
+      case 0:
+        return Catppuccin.overlay;
       case 1:
         return Catppuccin.red;
       case 2:
@@ -195,8 +224,12 @@ class SwipeMapping {
     if (up == null || down == null || left == null || right == null) {
       return defaults;
     }
-    final set = {up, down, left, right};
-    if (set.length != 4 || !set.containsAll(const [1, 2, 3, 4])) {
+    final values = [up, down, left, right];
+    if (values.any((v) => v < 0 || v > 4)) {
+      return defaults;
+    }
+    final active = values.where((v) => v > 0).toList();
+    if (active.toSet().length != active.length) {
       return defaults;
     }
     return SwipeMapping(up: up, down: down, left: left, right: right);

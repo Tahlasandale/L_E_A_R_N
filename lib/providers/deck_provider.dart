@@ -281,15 +281,16 @@ class DeckProvider with ChangeNotifier {
     return dueCards;
   }
 
-  /// Récupère les cartes dues des paquets sélectionnés en appliquant les limites quotidiennes :
+  /// Récupère les cartes dues des paquets sélectionnés en appliquant les limites & minimum quotidiens :
+  /// - `dailyMinNewCards` : minimum de nouvelles cartes garanties en tête de session (si disponibles)
   /// - `dailyNewCardsLimit` : plafond de nouvelles cartes jamais vues (`reps == 0`), 0 = illimité
   /// - `dailyReviewCardsLimit` : plafond total de révisions quotidiennes, 0 = illimité
-  /// Les cartes déjà vues dues (`reps > 0`) sont prioritaires sur les nouvelles cartes.
   List<Flashcard> getDailyDueCardsForSelected({
     required int dailyNewCardsLimit,
     required int dailyReviewCardsLimit,
     required int todayNewCardsCount,
     required int todayReviewedCount,
+    int dailyMinNewCards = 0,
     DateTime? now,
   }) {
     final allDue = getDueCardsForSelected(now: now);
@@ -306,17 +307,34 @@ class DeckProvider with ChangeNotifier {
 
     if (remainingTotal == 0) return [];
 
-    final selectedReviews = reviewsDue.take(remainingTotal).toList();
-    final int slotsAfterReviews = max(0, remainingTotal - selectedReviews.length);
-
     final int remainingNewQuota = dailyNewCardsLimit <= 0
         ? newDue.length
         : max(0, dailyNewCardsLimit - todayNewCardsCount);
 
-    final int newTakeCount = min(slotsAfterReviews, remainingNewQuota);
-    final selectedNew = newDue.take(newTakeCount).toList();
+    final int remainingMinNew = dailyMinNewCards <= 0
+        ? 0
+        : max(0, dailyMinNewCards - todayNewCardsCount);
 
-    return [...selectedReviews, ...selectedNew];
+    final int guaranteedNewCount = min(
+      newDue.length,
+      min(remainingMinNew, min(remainingTotal, remainingNewQuota)),
+    );
+    final guaranteedNew = newDue.take(guaranteedNewCount).toList();
+
+    final int slotsForReviews = max(0, remainingTotal - guaranteedNew.length);
+    final selectedReviews = reviewsDue.take(slotsForReviews).toList();
+
+    final int slotsAfterReviews = max(
+      0,
+      remainingTotal - guaranteedNew.length - selectedReviews.length,
+    );
+    final int extraNewQuota = max(0, remainingNewQuota - guaranteedNew.length);
+    final extraNew = newDue
+        .skip(guaranteedNew.length)
+        .take(min(slotsAfterReviews, extraNewQuota))
+        .toList();
+
+    return [...guaranteedNew, ...selectedReviews, ...extraNew];
   }
 
   /// Retourne le mode FSRS réel du paquet d'une carte donnée (évite la corruption en sélection mixte).

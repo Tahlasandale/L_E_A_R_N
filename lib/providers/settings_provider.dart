@@ -29,6 +29,10 @@ class SettingsProvider with ChangeNotifier {
   bool _autoOptimizeFsrs = true;
   String? _lastAutoOptimizeSundayKey;
   FsrsOptimizationReport? _lastOptimizationReport;
+  int _timeAttackInitialSeconds = 120; // Durée initiale Time Attack (30..300s)
+  int _timeAttackBonusSeconds = 10; // Bonus par bonne réponse Time Attack (0..30s)
+  int _minCardsForStreak = 1; // Cartes minimales vues/jour pour valider la streak (1..50)
+  int _dailyMinNewCards = 0; // Minimum de nouvelles cartes prioritaires/jour (0..100)
 
   double get desiredRetention => _desiredRetention;
   int get desiredRetentionPercent => (_desiredRetention * 100).round();
@@ -51,6 +55,23 @@ class SettingsProvider with ChangeNotifier {
   bool get autoOptimizeFsrs => _autoOptimizeFsrs;
   String? get lastAutoOptimizeSundayKey => _lastAutoOptimizeSundayKey;
   FsrsOptimizationReport? get lastOptimizationReport => _lastOptimizationReport;
+  int get timeAttackInitialSeconds => _timeAttackInitialSeconds;
+  int get timeAttackBonusSeconds => _timeAttackBonusSeconds;
+  int get minCardsForStreak => _minCardsForStreak;
+  int get dailyMinNewCards => _dailyMinNewCards;
+
+  String formatTimeAttackInitialLabel() {
+    final s = _timeAttackInitialSeconds;
+    if (s % 60 == 0) {
+      return '${s ~/ 60} min';
+    }
+    if (s > 60) {
+      final m = s ~/ 60;
+      final rem = (s % 60).toString().padLeft(2, '0');
+      return '${m}m$rem';
+    }
+    return '${s}s';
+  }
 
   Future<String?> _resolveDirPath() async {
     if (!enablePersistence) return null;
@@ -90,6 +111,10 @@ class SettingsProvider with ChangeNotifier {
       'swipeMapping': _swipeMapping.toJson(),
       'fsrsWeights': _fsrsWeights,
       'autoOptimizeFsrs': _autoOptimizeFsrs,
+      'timeAttackInitialSeconds': _timeAttackInitialSeconds,
+      'timeAttackBonusSeconds': _timeAttackBonusSeconds,
+      'minCardsForStreak': _minCardsForStreak,
+      'dailyMinNewCards': _dailyMinNewCards,
       if (_lastAutoOptimizeSundayKey != null)
         'lastAutoOptimizeSundayKey': _lastAutoOptimizeSundayKey,
       if (_lastOptimizationReport != null)
@@ -153,6 +178,26 @@ class SettingsProvider with ChangeNotifier {
       _lastOptimizationReport =
           FsrsOptimizationReport.fromJson(data['lastOptimizationReport']);
     }
+    if (data.containsKey('timeAttackInitialSeconds') &&
+        data['timeAttackInitialSeconds'] is num) {
+      _timeAttackInitialSeconds =
+          (data['timeAttackInitialSeconds'] as num).toInt().clamp(30, 300);
+    }
+    if (data.containsKey('timeAttackBonusSeconds') &&
+        data['timeAttackBonusSeconds'] is num) {
+      _timeAttackBonusSeconds =
+          (data['timeAttackBonusSeconds'] as num).toInt().clamp(0, 30);
+    }
+    if (data.containsKey('minCardsForStreak') &&
+        data['minCardsForStreak'] is num) {
+      _minCardsForStreak =
+          (data['minCardsForStreak'] as num).toInt().clamp(1, 50);
+    }
+    if (data.containsKey('dailyMinNewCards') &&
+        data['dailyMinNewCards'] is num) {
+      _dailyMinNewCards =
+          (data['dailyMinNewCards'] as num).toInt().clamp(0, 100);
+    }
 
     notifyListeners();
     if (save) {
@@ -179,6 +224,9 @@ class SettingsProvider with ChangeNotifier {
   /// Met à jour la limite quotidienne de nouvelles cartes (0 = illimité, sinon 5..200)
   Future<void> setDailyNewCardsLimit(int limit) async {
     _dailyNewCardsLimit = limit <= 0 ? 0 : limit.clamp(5, 200);
+    if (_dailyNewCardsLimit > 0 && _dailyMinNewCards > _dailyNewCardsLimit) {
+      _dailyMinNewCards = _dailyNewCardsLimit;
+    }
     notifyListeners();
     await _saveSettings();
   }
@@ -186,6 +234,44 @@ class SettingsProvider with ChangeNotifier {
   /// Met à jour la limite quotidienne de révisions totales (0 = illimité, sinon 5..500)
   Future<void> setDailyReviewCardsLimit(int limit) async {
     _dailyReviewCardsLimit = limit <= 0 ? 0 : limit.clamp(5, 500);
+    if (_dailyReviewCardsLimit > 0 && _dailyMinNewCards > _dailyReviewCardsLimit) {
+      _dailyMinNewCards = _dailyReviewCardsLimit;
+    }
+    notifyListeners();
+    await _saveSettings();
+  }
+
+  /// Met à jour le minimum quotidien de nouvelles cartes (0..100, cohérent avec les plafonds)
+  Future<void> setDailyMinNewCards(int count) async {
+    final clamped = count.clamp(0, 100);
+    _dailyMinNewCards = clamped;
+    if (_dailyNewCardsLimit > 0 && clamped > _dailyNewCardsLimit) {
+      _dailyNewCardsLimit = clamped.clamp(5, 200);
+    }
+    if (_dailyReviewCardsLimit > 0 && clamped > _dailyReviewCardsLimit) {
+      _dailyReviewCardsLimit = clamped.clamp(5, 500);
+    }
+    notifyListeners();
+    await _saveSettings();
+  }
+
+  /// Met à jour le seuil minimal de cartes vues/jour pour valider la streak (1..50)
+  Future<void> setMinCardsForStreak(int count) async {
+    _minCardsForStreak = count.clamp(1, 50);
+    notifyListeners();
+    await _saveSettings();
+  }
+
+  /// Met à jour la durée initiale du mode Time Attack (30..300 secondes)
+  Future<void> setTimeAttackInitialSeconds(int seconds) async {
+    _timeAttackInitialSeconds = seconds.clamp(30, 300);
+    notifyListeners();
+    await _saveSettings();
+  }
+
+  /// Met à jour le bonus par bonne réponse du mode Time Attack (0..30 secondes)
+  Future<void> setTimeAttackBonusSeconds(int seconds) async {
+    _timeAttackBonusSeconds = seconds.clamp(0, 30);
     notifyListeners();
     await _saveSettings();
   }
@@ -236,6 +322,11 @@ class SettingsProvider with ChangeNotifier {
   /// Réinitialise les gestes de swipe aux valeurs par défaut (v1.3.0)
   Future<void> resetSwipeMapping() async {
     await setSwipeMapping(SwipeMapping.defaults);
+  }
+
+  /// Désactive tous les gestes de swipe (mappés sur Aucun = 0)
+  Future<void> disableAllSwipes() async {
+    await setSwipeMapping(SwipeMapping.disabled);
   }
 
   /// Active ou désactive l'auto-optimisation FSRS automatique du dimanche

@@ -204,5 +204,71 @@ void main() {
       await tester.pumpAndSettle();
       expect(ratings.last, 2);
     });
+
+    testWidgets('SwipeMapping.disabled ignore les 4 directions sans déclencher onSwiped', (WidgetTester tester) async {
+      final List<int> ratings = [];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SwipeableReviewCard(
+                canSwipe: true,
+                swipeMapping: SwipeMapping.disabled,
+                onSwiped: ratings.add,
+                child: const SizedBox(width: 300, height: 340, child: Text('Carte')),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      for (final offset in const [
+        Offset(180, 0),
+        Offset(-180, 0),
+        Offset(0, -180),
+        Offset(0, 180),
+      ]) {
+        await tester.drag(find.byType(SwipeableReviewCard), offset);
+        await tester.pumpAndSettle();
+      }
+
+      expect(ratings, isEmpty);
+    });
+
+    testWidgets('Direction mise sur Aucun (0) ignore ce swipe tout en gardant les autres actifs', (WidgetTester tester) async {
+      final partialMapping = SwipeMapping.defaults.assign(
+        SwipeDirection.left,
+        SwipeMapping.noneRating,
+      );
+      final List<int> ratings = [];
+
+      Widget buildCard() {
+        return MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: SwipeableReviewCard(
+                canSwipe: true,
+                swipeMapping: partialMapping,
+                onSwiped: ratings.add,
+                child: const SizedBox(width: 300, height: 340, child: Text('Carte')),
+              ),
+            ),
+          ),
+        );
+      }
+
+      // Gauche désactivé -> aucun callback
+      await tester.pumpWidget(buildCard());
+      await tester.drag(find.byType(SwipeableReviewCard), const Offset(-180, 0));
+      await tester.pumpAndSettle();
+      expect(ratings, isEmpty);
+
+      // Droite toujours actif -> 3 (Je sais)
+      await tester.pumpWidget(buildCard());
+      await tester.drag(find.byType(SwipeableReviewCard), const Offset(180, 0));
+      await tester.pumpAndSettle();
+      expect(ratings, [3]);
+    });
   });
 }

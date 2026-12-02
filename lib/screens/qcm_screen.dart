@@ -121,6 +121,7 @@ class _QcmScreenState extends State<QcmScreen> {
     final desiredRetention = settingsProvider.desiredRetention;
     final maxIntervalDays = settingsProvider.maxIntervalDays;
     final fsrsWeights = settingsProvider.fsrsWeights;
+    final minCardsForStreak = settingsProvider.minCardsForStreak;
     final card = item.card;
     final wasNewCard = card.reps == 0;
 
@@ -130,6 +131,7 @@ class _QcmScreenState extends State<QcmScreen> {
         desiredRetention: desiredRetention,
         maxIntervalDays: maxIntervalDays,
         fsrsWeights: fsrsWeights,
+        minCardsForStreak: minCardsForStreak,
         source: 'qcm',
         storage: storage,
         streakProvider: streakProvider,
@@ -185,8 +187,13 @@ class _QcmScreenState extends State<QcmScreen> {
           source: 'qcm',
         ),
       );
-      streakProvider.recordReview(nowOverride: now);
       statsProvider?.recordReview(rating: rating, wasNewCard: wasNewCard, nowOverride: now);
+      final todayReviewedCount = statsProvider?.getStatsForDate(now).reviewedCount ?? 1;
+      streakProvider.recordReview(
+        nowOverride: now,
+        todayReviewedCount: todayReviewedCount,
+        minCardsForStreak: minCardsForStreak,
+      );
     };
 
     // Phase 1 : Affichage immédiat du feedback vert/rouge sur les boutons (450ms)

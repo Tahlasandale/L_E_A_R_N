@@ -51,6 +51,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
         desiredRetention: settingsProvider.desiredRetention,
         maxIntervalDays: settingsProvider.maxIntervalDays,
         fsrsWeights: settingsProvider.fsrsWeights,
+        minCardsForStreak: settingsProvider.minCardsForStreak,
         storage: storage,
         streakProvider: streakProvider,
         statsProvider: statsProvider,
@@ -77,6 +78,7 @@ class _ReviewScreenState extends State<ReviewScreen> {
       desiredRetention: settingsProvider.desiredRetention,
       maxIntervalDays: settingsProvider.maxIntervalDays,
       fsrsWeights: settingsProvider.fsrsWeights,
+      minCardsForStreak: settingsProvider.minCardsForStreak,
       storage: storage,
       streakProvider: streakProvider,
       statsProvider: statsProvider,
@@ -604,7 +606,9 @@ class _ReviewScreenState extends State<ReviewScreen> {
                         backAccent: reviewProvider.isBossMode ? Catppuccin.mauve : Catppuccin.blue,
                         borderOverride: liveBorder,
                         hintText: canInteractRating
-                            ? 'Tap pour re-retourner 🔄 • Swipe 4 directions'
+                            ? (settingsProvider.swipeMapping.isAllDisabled
+                                ? 'Tap pour re-retourner 🔄'
+                                : 'Tap pour re-retourner 🔄 • Swipe')
                             : 'Tap sur la carte pour retourner 👆',
                       ),
                       child: const SizedBox.shrink(),
@@ -691,15 +695,17 @@ class _ReviewScreenState extends State<ReviewScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Text(
-                    dirArrow,
-                    style: TextStyle(
-                      color: color,
-                      fontWeight: FontWeight.w900,
-                      fontSize: 12,
+                  if (dirArrow.isNotEmpty) ...[
+                    Text(
+                      dirArrow,
+                      style: TextStyle(
+                        color: color,
+                        fontWeight: FontWeight.w900,
+                        fontSize: 12,
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 3),
+                    const SizedBox(width: 3),
+                  ],
                   Text(emoji, style: const TextStyle(fontSize: 20)),
                 ],
               ),

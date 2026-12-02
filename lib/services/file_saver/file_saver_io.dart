@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -26,5 +27,12 @@ Future<XFile> createShareXFile(String fileName, String content, String mimeType)
   final tempDir = await getTemporaryDirectory();
   final tempFile = File('${tempDir.path}/$fileName');
   await tempFile.writeAsString(content);
+  return XFile(tempFile.path, mimeType: mimeType, name: fileName);
+}
+
+Future<XFile> createShareBytesXFile(String fileName, Uint8List bytes, String mimeType) async {
+  final tempDir = await getTemporaryDirectory();
+  final tempFile = File('${tempDir.path}/$fileName');
+  await tempFile.writeAsBytes(bytes, flush: true);
   return XFile(tempFile.path, mimeType: mimeType, name: fileName);
 }

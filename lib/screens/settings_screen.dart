@@ -786,16 +786,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
+                    const Row(
                       children: [
-                        const Text('👆', style: TextStyle(fontSize: 24)),
-                        const SizedBox(width: 10),
-                        const Expanded(
+                        Text('👆', style: TextStyle(fontSize: 24)),
+                        SizedBox(width: 10),
+                        Expanded(
                           child: Text(
                             'Gestes de Swipe',
                             style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Catppuccin.text),
                           ),
                         ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
                         TextButton.icon(
                           onPressed: mapping == SwipeMapping.defaults
                               ? null
@@ -806,11 +813,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           icon: const Icon(Icons.restart_alt, size: 16),
                           label: const Text('Par défaut', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                         ),
+                        TextButton.icon(
+                          onPressed: mapping.isAllDisabled
+                              ? null
+                              : () {
+                                  HapticFeedback.lightImpact();
+                                  settingsProvider.disableAllSwipes();
+                                },
+                          icon: const Icon(Icons.block_rounded, size: 16),
+                          label: const Text('Tout désactiver', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                        ),
                       ],
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 6),
                     const Text(
-                      'Associe chaque direction de swipe à une réponse FSRS. Choisir une note déjà utilisée échange automatiquement les deux directions.',
+                      'Associe chaque direction de swipe à une réponse FSRS, ou choisis « Aucun » pour la désactiver. Choisir une note déjà attribuée échange les deux directions.',
                       style: TextStyle(color: Catppuccin.subtext, fontSize: 13, height: 1.4),
                     ),
                     const SizedBox(height: 14),
@@ -833,6 +850,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             builder: (context, settingsProvider, _) {
               final newLimit = settingsProvider.dailyNewCardsLimit;
               final revLimit = settingsProvider.dailyReviewCardsLimit;
+              final minNew = settingsProvider.dailyMinNewCards;
+              final streakThreshold = settingsProvider.minCardsForStreak;
 
               return Container(
                 padding: const EdgeInsets.all(20),
@@ -960,6 +979,119 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         _buildQuotaPresetChip(currentValue: revLimit, targetValue: 0, label: '∞', accent: Catppuccin.blue, onTap: settingsProvider.setDailyReviewCardsLimit),
                       ],
                     ),
+
+                    const SizedBox(height: 18),
+                    const Divider(color: Catppuccin.surface0),
+                    const SizedBox(height: 14),
+
+                    // Minimum nouvelles cartes / jour
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'Min. nouvelles cartes / jour',
+                            style: TextStyle(color: Catppuccin.text, fontWeight: FontWeight.bold, fontSize: 14),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Catppuccin.mauve.withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: Catppuccin.mauve, width: 1.5),
+                          ),
+                          child: Text(
+                            minNew <= 0 ? '0 (off)' : '$minNew min / j',
+                            style: const TextStyle(color: Catppuccin.mauve, fontWeight: FontWeight.w900, fontSize: 13),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Place ces nouvelles cartes dès le début de ta 1ère session du jour (si disponibles).',
+                      style: TextStyle(color: Catppuccin.subtext, fontSize: 11.5),
+                    ),
+                    Slider(
+                      value: minNew.toDouble().clamp(0, 50),
+                      min: 0,
+                      max: 50,
+                      divisions: 50,
+                      activeColor: Catppuccin.mauve,
+                      inactiveColor: Catppuccin.surface0,
+                      onChanged: (val) {
+                        HapticFeedback.selectionClick();
+                        settingsProvider.setDailyMinNewCards(val.round());
+                      },
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        _buildQuotaPresetChip(currentValue: minNew, targetValue: 0, label: '0', accent: Catppuccin.mauve, onTap: settingsProvider.setDailyMinNewCards),
+                        _buildQuotaPresetChip(currentValue: minNew, targetValue: 5, label: '5', accent: Catppuccin.mauve, onTap: settingsProvider.setDailyMinNewCards),
+                        _buildQuotaPresetChip(currentValue: minNew, targetValue: 10, label: '10 ✨', accent: Catppuccin.mauve, onTap: settingsProvider.setDailyMinNewCards),
+                        _buildQuotaPresetChip(currentValue: minNew, targetValue: 20, label: '20', accent: Catppuccin.mauve, onTap: settingsProvider.setDailyMinNewCards),
+                      ],
+                    ),
+
+                    const SizedBox(height: 18),
+                    const Divider(color: Catppuccin.surface0),
+                    const SizedBox(height: 14),
+
+                    // Validation de la streak
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'Validation de la streak',
+                            style: TextStyle(color: Catppuccin.text, fontWeight: FontWeight.bold, fontSize: 14),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Catppuccin.peach.withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: Catppuccin.peach, width: 1.5),
+                          ),
+                          child: Text(
+                            '$streakThreshold ${streakThreshold == 1 ? 'carte' : 'cartes'} / j',
+                            style: const TextStyle(color: Catppuccin.peach, fontWeight: FontWeight.w900, fontSize: 13),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Nombre minimal de cartes révisées dans la journée pour allumer ta flamme 🔥.',
+                      style: TextStyle(color: Catppuccin.subtext, fontSize: 11.5),
+                    ),
+                    Slider(
+                      value: streakThreshold.toDouble().clamp(1, 50),
+                      min: 1,
+                      max: 50,
+                      divisions: 49,
+                      activeColor: Catppuccin.peach,
+                      inactiveColor: Catppuccin.surface0,
+                      onChanged: (val) {
+                        HapticFeedback.selectionClick();
+                        settingsProvider.setMinCardsForStreak(val.round());
+                      },
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        _buildQuotaPresetChip(currentValue: streakThreshold, targetValue: 1, label: '1 🎯', accent: Catppuccin.peach, onTap: settingsProvider.setMinCardsForStreak),
+                        _buildQuotaPresetChip(currentValue: streakThreshold, targetValue: 5, label: '5', accent: Catppuccin.peach, onTap: settingsProvider.setMinCardsForStreak),
+                        _buildQuotaPresetChip(currentValue: streakThreshold, targetValue: 10, label: '10', accent: Catppuccin.peach, onTap: settingsProvider.setMinCardsForStreak),
+                        _buildQuotaPresetChip(currentValue: streakThreshold, targetValue: 20, label: '20', accent: Catppuccin.peach, onTap: settingsProvider.setMinCardsForStreak),
+                        _buildQuotaPresetChip(currentValue: streakThreshold, targetValue: 30, label: '30', accent: Catppuccin.peach, onTap: settingsProvider.setMinCardsForStreak),
+                      ],
+                    ),
                   ],
                 ),
               );
@@ -1045,6 +1177,141 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         _buildQcmDurationChip(context, settingsProvider, 1.0, '1.0s (défaut) 🎯'),
                         _buildQcmDurationChip(context, settingsProvider, 1.5, '1.5s 📖'),
                         _buildQcmDurationChip(context, settingsProvider, 2.0, '2.0s 🧘'),
+                      ],
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 24),
+
+          // --- MODE TIME ATTACK (DURÉES CONFIGURABLES) ---
+          Consumer<SettingsProvider>(
+            builder: (context, settingsProvider, _) {
+              final initialSec = settingsProvider.timeAttackInitialSeconds;
+              final bonusSec = settingsProvider.timeAttackBonusSeconds;
+              final initialLabel = settingsProvider.formatTimeAttackInitialLabel();
+
+              return Container(
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  color: Catppuccin.mantle,
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(color: Catppuccin.surface0, width: 2.5),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Text('⚡', style: TextStyle(fontSize: 24)),
+                        const SizedBox(width: 10),
+                        const Expanded(
+                          child: Text(
+                            'Mode Time Attack',
+                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Catppuccin.text),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Catppuccin.peach.withValues(alpha: 0.15),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: Catppuccin.peach, width: 1.5),
+                          ),
+                          child: Text(
+                            '$initialLabel • +${bonusSec}s',
+                            style: const TextStyle(
+                              color: Catppuccin.peach,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Configure le chronomètre initial et le bonus gagné à chaque bonne réponse.',
+                      style: TextStyle(color: Catppuccin.subtext, fontSize: 13, height: 1.4),
+                    ),
+                    const SizedBox(height: 16),
+
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'Durée initiale',
+                          style: TextStyle(color: Catppuccin.text, fontWeight: FontWeight.bold, fontSize: 14),
+                        ),
+                        Text(
+                          initialLabel,
+                          style: const TextStyle(color: Catppuccin.peach, fontWeight: FontWeight.w900, fontSize: 13.5),
+                        ),
+                      ],
+                    ),
+                    Slider(
+                      value: initialSec.toDouble().clamp(30, 300),
+                      min: 30,
+                      max: 300,
+                      divisions: 18,
+                      activeColor: Catppuccin.peach,
+                      inactiveColor: Catppuccin.surface0,
+                      onChanged: (val) {
+                        HapticFeedback.selectionClick();
+                        final rounded = (val / 15).round() * 15;
+                        settingsProvider.setTimeAttackInitialSeconds(rounded);
+                      },
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        _buildQuotaPresetChip(currentValue: initialSec, targetValue: 60, label: '1 min', accent: Catppuccin.peach, onTap: settingsProvider.setTimeAttackInitialSeconds),
+                        _buildQuotaPresetChip(currentValue: initialSec, targetValue: 120, label: '2 min 🎯', accent: Catppuccin.peach, onTap: settingsProvider.setTimeAttackInitialSeconds),
+                        _buildQuotaPresetChip(currentValue: initialSec, targetValue: 180, label: '3 min', accent: Catppuccin.peach, onTap: settingsProvider.setTimeAttackInitialSeconds),
+                        _buildQuotaPresetChip(currentValue: initialSec, targetValue: 300, label: '5 min', accent: Catppuccin.peach, onTap: settingsProvider.setTimeAttackInitialSeconds),
+                      ],
+                    ),
+
+                    const SizedBox(height: 18),
+                    const Divider(color: Catppuccin.surface0),
+                    const SizedBox(height: 14),
+
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'Bonus bonne réponse',
+                          style: TextStyle(color: Catppuccin.text, fontWeight: FontWeight.bold, fontSize: 14),
+                        ),
+                        Text(
+                          '+${bonusSec}s',
+                          style: const TextStyle(color: Catppuccin.green, fontWeight: FontWeight.w900, fontSize: 13.5),
+                        ),
+                      ],
+                    ),
+                    Slider(
+                      value: bonusSec.toDouble().clamp(0, 30),
+                      min: 0,
+                      max: 30,
+                      divisions: 30,
+                      activeColor: Catppuccin.green,
+                      inactiveColor: Catppuccin.surface0,
+                      onChanged: (val) {
+                        HapticFeedback.selectionClick();
+                        settingsProvider.setTimeAttackBonusSeconds(val.round());
+                      },
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        _buildQuotaPresetChip(currentValue: bonusSec, targetValue: 0, label: '+0s', accent: Catppuccin.green, onTap: settingsProvider.setTimeAttackBonusSeconds),
+                        _buildQuotaPresetChip(currentValue: bonusSec, targetValue: 5, label: '+5s', accent: Catppuccin.green, onTap: settingsProvider.setTimeAttackBonusSeconds),
+                        _buildQuotaPresetChip(currentValue: bonusSec, targetValue: 10, label: '+10s 🎯', accent: Catppuccin.green, onTap: settingsProvider.setTimeAttackBonusSeconds),
+                        _buildQuotaPresetChip(currentValue: bonusSec, targetValue: 15, label: '+15s', accent: Catppuccin.green, onTap: settingsProvider.setTimeAttackBonusSeconds),
                       ],
                     ),
                   ],
@@ -1218,14 +1485,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 SizedBox(height: 12),
                 Text(
-                  'Kawaii Flashcards v1.4.0\n'
-                  '• Auto-optimisation FSRS-4.5 (style Anki) : bouton manuel + automatique chaque dimanche\n'
-                  '• FSRS-4.5 en jours uniquement (stabilité, difficulté, rétention, plafond paramétrable)\n'
-                  '• Inspecteur FSRS par carte dans chaque paquet (détails, échéance, Reset FSRS)\n'
-                  '• Swipes configurables dans les Réglages (défaut : → Je sais, ← Trop dur, ↑ Trop facile, ↓ À revoir)\n'
-                  '• Migrations Zéro-Perte v5 : paramètres & historique 100% préservés à la mise à jour\n'
-                  '• FlipCard3D sans spoiler, inversion Recto ↔ Verso sans duplication CSV & limites quotidiennes\n'
-                  '• Time Attack, Duel Boss RPG & Stats 📊 avec heatmap GitHub',
+                  'Kawaii Flashcards v1.5.0\n'
+                  '• Partage Story 9:16 PNG de tes Statistiques 📊 en un clic\n'
+                  '• Time Attack configurable (durée de départ 30s–5min & bonus 0s–30s)\n'
+                  '• Swipes configurables avec option « Aucun » (ou tout désactiver)\n'
+                  '• Seuil quotidien de streak 🔥 & minimum de nouvelles cartes garanties en début de session\n'
+                  '• Auto-optimisation FSRS-4.5 (style Anki) + FSRS en jours & inspecteur par carte\n'
+                  '• Migrations Zéro-Perte v5 : paramètres, cartes & historique 100% préservés',
                   style: TextStyle(color: Catppuccin.subtext, fontSize: 13, height: 1.5),
                 ),
               ],
@@ -1292,7 +1558,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 fontSize: 13,
               ),
               items: [
-                for (int r = 1; r <= 4; r++)
+                for (int r = 0; r <= 4; r++)
                   DropdownMenuItem<int>(
                     value: r,
                     child: Text(

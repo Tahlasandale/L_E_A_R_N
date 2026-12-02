@@ -21,3 +21,11 @@ Future<XFile> createShareXFile(String fileName, String content, String mimeType)
     mimeType: mimeType,
   );
 }
+
+Future<XFile> createShareBytesXFile(String fileName, Uint8List bytes, String mimeType) async {
+  return XFile.fromData(
+    bytes,
+    name: fileName,
+    mimeType: mimeType,
+  );
+}

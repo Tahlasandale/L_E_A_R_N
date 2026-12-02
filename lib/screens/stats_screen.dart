@@ -1,15 +1,26 @@
 import 'dart:math';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../models/daily_stats.dart';
 import '../providers/settings_provider.dart';
 import '../providers/stats_provider.dart';
 import '../providers/streak_provider.dart';
+import '../services/file_saver/file_saver.dart';
 import '../theme/catppuccin.dart';
+import '../widgets/stats_story_card.dart';
 
 class StatsScreen extends StatefulWidget {
   final DateTime? nowOverride;
-  const StatsScreen({super.key, this.nowOverride});
+  final Future<void> Function(Uint8List pngBytes, String fileName)? onShareStoryOverride;
+
+  const StatsScreen({
+    super.key,
+    this.nowOverride,
+    this.onShareStoryOverride,
+  });
 
   @override
   State<StatsScreen> createState() => _StatsScreenState();
@@ -17,6 +28,7 @@ class StatsScreen extends StatefulWidget {
 
 class _StatsScreenState extends State<StatsScreen> {
   DailyStatsEntry? _selectedDay;
+  bool _isSharing = false;
 
   Color _heatmapColor(int level) {
     switch (level) {
@@ -64,6 +76,30 @@ class _StatsScreenState extends State<StatsScreen> {
           'Statistiques 📊',
           style: TextStyle(fontWeight: FontWeight.w900, color: Catppuccin.sky),
         ),
+        actions: [
+          IconButton(
+            icon: _isSharing
+                ? const SizedBox(
+                    width: 20,
+                    height: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2.2, color: Catppuccin.sky),
+                  )
+                : const Icon(Icons.share_rounded, color: Catppuccin.sky),
+            tooltip: 'Partager en Story 📸',
+            onPressed: _isSharing
+                ? null
+                : () => _shareStatsStory(
+                      refNow: refNow,
+                      today: today,
+                      accuracyPercent: accuracyPercent,
+                      bestTimeAttackScore: bestTA,
+                      heatmapEntries: gridEntries,
+                      statsProvider: statsProvider,
+                      streakProvider: streakProvider,
+                      settingsProvider: settingsProvider,
+                    ),
+          ),
+        ],
       ),
       body: ListView(
         padding: const EdgeInsets.all(18.0),
@@ -150,7 +186,9 @@ class _StatsScreenState extends State<StatsScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Record : ${streakProvider.bestStreak} j 🏆',
+                        !streakProvider.reviewedToday && settingsProvider.minCardsForStreak > 1
+                            ? 'Record : ${streakProvider.bestStreak} j 🏆 • ${today.reviewedCount}/${settingsProvider.minCardsForStreak} auj.'
+                            : 'Record : ${streakProvider.bestStreak} j 🏆',
                         style: const TextStyle(
                           color: Catppuccin.subtext,
                           fontSize: 11.5,
@@ -572,5 +610,104 @@ class _StatsScreenState extends State<StatsScreen> {
         Text(label, style: const TextStyle(color: Catppuccin.subtext, fontSize: 11.5, fontWeight: FontWeight.bold)),
       ],
     );
+  }
+
+  Future<void> _shareStatsStory({
+    required DateTime refNow,
+    required DailyStatsEntry today,
+    required int accuracyPercent,
+    required int bestTimeAttackScore,
+    required List<DailyStatsEntry> heatmapEntries,
+    required StatsProvider statsProvider,
+    required StreakProvider streakProvider,
+    required SettingsProvider settingsProvider,
+  }) async {
+    if (_isSharing) return;
+    setState(() => _isSharing = true);
+
+    OverlayEntry? overlayEntry;
+    try {
+      final storyKey = GlobalKey();
+      final overlay = Overlay.of(context);
+      final reviewedToday = streakProvider.reviewedToday ||
+          (streakProvider.lastReviewDate != null &&
+              streakProvider.daysSinceLastReview(refNow) == 0);
+
+      overlayEntry = OverlayEntry(
+        builder: (_) => Positioned(
+          left: -4000,
+          top: -4000,
+          child: Material(
+            type: MaterialType.transparency,
+            child: RepaintBoundary(
+              key: storyKey,
+              child: StatsStoryCard(
+                date: refNow,
+                currentStreak: streakProvider.currentStreak,
+                bestStreak: streakProvider.bestStreak,
+                todayReviewed: today.reviewedCount,
+                todayNewCards: today.newCardsCount,
+                accuracyPercent: accuracyPercent,
+                bestTimeAttackScore: bestTimeAttackScore,
+                totalReviewsAllTime: statsProvider.totalReviewsAllTime,
+                bossCompletedToday: today.bossCompleted,
+                heatmapEntries: heatmapEntries,
+                minCardsForStreak: settingsProvider.minCardsForStreak,
+                reviewedToday: reviewedToday,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      overlay.insert(overlayEntry);
+      await WidgetsBinding.instance.endOfFrame;
+
+      final boundary = storyKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
+      if (boundary == null) {
+        throw StateError('Impossible de capturer la carte Story.');
+      }
+
+      final ui.Image image = await boundary.toImage(pixelRatio: 3.0);
+      final ByteData? byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+      image.dispose();
+
+      if (byteData == null) {
+        throw StateError('Encodage PNG impossible.');
+      }
+
+      final Uint8List bytes = byteData.buffer.asUint8List();
+      final stamp =
+          '${refNow.year}-${refNow.month.toString().padLeft(2, '0')}-${refNow.day.toString().padLeft(2, '0')}';
+      final fileName = 'kawaii_flashcards_story_$stamp.png';
+
+      if (widget.onShareStoryOverride != null) {
+        await widget.onShareStoryOverride!(bytes, fileName);
+      } else {
+        await FileSaverService.shareBytes(
+          fileName: fileName,
+          bytes: bytes,
+          mimeType: 'image/png',
+          subject: 'Mes stats Kawaii Flashcards 📸',
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: Catppuccin.red,
+            content: Text(
+              'Impossible de partager la Story : $e',
+              style: const TextStyle(color: Catppuccin.crust, fontWeight: FontWeight.bold),
+            ),
+          ),
+        );
+      }
+    } finally {
+      overlayEntry?.remove();
+      if (mounted) {
+        setState(() => _isSharing = false);
+      }
+    }
   }
 }

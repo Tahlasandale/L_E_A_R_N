@@ -1,3 +1,4 @@
+import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -66,9 +67,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     final selectedIds = deckProvider.selectedDeckIds.toList();
     final allDue = deckProvider.getDueCardsForSelected();
+    final remainingNewMin = max(0, settingsProvider.dailyMinNewCards - statsProvider.todayNewCardsCount);
     final quotaCards = deckProvider.getDailyDueCardsForSelected(
       dailyNewCardsLimit: settingsProvider.dailyNewCardsLimit,
       dailyReviewCardsLimit: settingsProvider.dailyReviewCardsLimit,
+      dailyMinNewCards: settingsProvider.dailyMinNewCards,
       todayNewCardsCount: statsProvider.todayNewCardsCount,
       todayReviewedCount: statsProvider.todayReviewedCount,
     );
@@ -114,6 +117,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       return;
     }
 
+    final prioritizeNewCount = quotaCards.take(remainingNewMin).where((c) => c.reps == 0).length;
     final items = deckProvider.buildReviewItems(
       quotaCards,
       directionMode: settingsProvider.cardDirectionMode,
@@ -122,6 +126,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       items: items,
       isRandomOrder: _isRandomOrder,
       directionMode: settingsProvider.cardDirectionMode,
+      prioritizeNewCardsCount: prioritizeNewCount,
     );
     Navigator.push(
       context,
@@ -286,12 +291,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
     ).whenComplete(controller.dispose);
   }
 
-  Widget _buildStreakBanner(StreakProvider streakProvider) {
+  Widget _buildStreakBanner(
+    StreakProvider streakProvider,
+    StatsProvider statsProvider,
+    SettingsProvider settingsProvider,
+  ) {
     Color bgColor;
     Color borderColor;
     Color textColor;
     String text;
     IconData icon;
+
+    final int target = settingsProvider.minCardsForStreak;
+    final int done = statsProvider.todayReviewedCount;
 
     if (streakProvider.reviewedToday) {
       bgColor = Catppuccin.green.withValues(alpha: 0.12);
@@ -303,19 +315,25 @@ class _DashboardScreenState extends State<DashboardScreen> {
       bgColor = Catppuccin.red.withValues(alpha: 0.15);
       borderColor = Catppuccin.red;
       textColor = Catppuccin.red;
-      text = '⚠️ 1 jour sauté ! Révise aujourd\'hui pour sauver ta flamme de ${streakProvider.currentStreak} j !';
+      text = target > 1
+          ? '⚠️ 1 jour sauté ! $done/$target cartes aujourd\'hui pour sauver ta flamme de ${streakProvider.currentStreak} j !'
+          : '⚠️ 1 jour sauté ! Révise aujourd\'hui pour sauver ta flamme de ${streakProvider.currentStreak} j !';
       icon = Icons.warning_amber_rounded;
     } else if (streakProvider.currentStreak > 0) {
       bgColor = Catppuccin.peach.withValues(alpha: 0.12);
       borderColor = Catppuccin.peach.withValues(alpha: 0.4);
       textColor = Catppuccin.peach;
-      text = '🔥 ${streakProvider.currentStreak} jours en cours • Révise aujourd\'hui pour l\'augmenter !';
+      text = target > 1
+          ? '🔥 ${streakProvider.currentStreak} j • $done/$target cartes aujourd\'hui pour valider la streak !'
+          : '🔥 ${streakProvider.currentStreak} jours en cours • Révise aujourd\'hui pour l\'augmenter !';
       icon = Icons.local_fire_department_rounded;
     } else {
       bgColor = Catppuccin.surface0.withValues(alpha: 0.4);
       borderColor = Catppuccin.surface0;
       textColor = Catppuccin.subtext;
-      text = '🔥 0 jour • Fais une révision pour allumer ta première flamme !';
+      text = target > 1
+          ? '🔥 0 jour • $done/$target cartes aujourd\'hui pour allumer ta flamme !'
+          : '🔥 0 jour • Fais une révision pour allumer ta première flamme !';
       icon = Icons.bolt_rounded;
     }
 
@@ -676,7 +694,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               ),
                             ),
                             const SizedBox(height: 12),
-                            _buildStreakBanner(streakProvider),
+                            _buildStreakBanner(streakProvider, statsProvider, settingsProvider),
                           ],
                         ),
                       ),
@@ -749,7 +767,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         child: const Text('Entraînement QCM 📝', style: TextStyle(fontSize: 17)),
                       ),
                       const SizedBox(height: 14),
-                      // --- MODE TIME ATTACK (2 MIN • +10s) ---
+                      // --- MODE TIME ATTACK ---
                       GestureDetector(
                         onTap: _startTimeAttack,
                         child: Container(
@@ -766,10 +784,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               ),
                             ],
                           ),
-                          child: const Center(
+                          child: Center(
                             child: Text(
-                              'Time Attack ⏱️ (2 min • +10s)',
-                              style: TextStyle(
+                              'Time Attack ⏱️ (${settingsProvider.formatTimeAttackInitialLabel()} • +${settingsProvider.timeAttackBonusSeconds}s)',
+                              style: const TextStyle(
                                 color: Catppuccin.crust,
                                 fontWeight: FontWeight.w900,
                                 fontSize: 16,

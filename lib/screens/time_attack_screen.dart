@@ -17,7 +17,7 @@ import '../widgets/adaptive_text.dart';
 import '../widgets/kawaii_button.dart';
 
 /// Mode Survie "Time Attack" :
-/// Départ à 2 minutes (120s), +10s par bonne réponse.
+/// Durée initiale et bonus par bonne réponse configurables dans les réglages.
 /// Met à jour FSRS (rating 4 sur bonne réponse, rating 1 + failTimestamp sur erreur),
 /// la streak quotidienne et les statistiques + record personnel.
 class TimeAttackScreen extends StatefulWidget {
@@ -37,8 +37,9 @@ class TimeAttackScreen extends StatefulWidget {
 }
 
 class _TimeAttackScreenState extends State<TimeAttackScreen> {
-  static const int _initialTimeMs = 120000; // 2 minutes
-  static const int _bonusTimeMs = 10000;   // +10 secondes
+  late final int _initialTimeMs;
+  late final int _bonusSeconds;
+  late final int _bonusTimeMs;
 
   late final Random _rng;
   late List<ReviewItem> _deckCycle;
@@ -48,7 +49,7 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
   Timer? _feedbackTimer;
   Timer? _bonusPopupTimer;
 
-  int _remainingMs = _initialTimeMs;
+  int _remainingMs = 0;
   bool _isGameOver = false;
   bool _isLocked = false;
   bool _showBonusPopup = false;
@@ -68,7 +69,12 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
   void initState() {
     super.initState();
     _rng = widget.random ?? Random();
-    _directionMode = Provider.of<SettingsProvider>(context, listen: false).cardDirectionMode;
+    final settings = Provider.of<SettingsProvider>(context, listen: false);
+    _initialTimeMs = settings.timeAttackInitialSeconds * 1000;
+    _bonusSeconds = settings.timeAttackBonusSeconds;
+    _bonusTimeMs = _bonusSeconds * 1000;
+    _remainingMs = _initialTimeMs;
+    _directionMode = settings.cardDirectionMode;
     _rebuildDeckCycle();
     _loadCurrentChoices();
     _startTicker();
@@ -238,8 +244,13 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
         source: 'time_attack',
       ),
     );
-    streakProvider.recordReview(nowOverride: now);
     statsProvider.recordReview(rating: rating, wasNewCard: wasNewCard, nowOverride: now);
+    final todayReviewed = statsProvider.getStatsForDate(now).reviewedCount;
+    streakProvider.recordReview(
+      nowOverride: now,
+      todayReviewedCount: todayReviewed,
+      minCardsForStreak: settingsProvider.minCardsForStreak,
+    );
 
     if (isCorrect) {
       HapticFeedback.lightImpact();
@@ -247,16 +258,20 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
       setState(() {
         _isLocked = true;
         _selectedAnswer = choice;
-        _remainingMs += _bonusTimeMs;
+        if (_bonusTimeMs > 0) {
+          _remainingMs += _bonusTimeMs;
+          _showBonusPopup = true;
+        }
         _score++;
         _answeredCount++;
         _combo++;
         if (_combo > _bestCombo) _bestCombo = _combo;
-        _showBonusPopup = true;
       });
-      _bonusPopupTimer = Timer(const Duration(milliseconds: 700), () {
-        if (mounted) setState(() => _showBonusPopup = false);
-      });
+      if (_bonusTimeMs > 0) {
+        _bonusPopupTimer = Timer(const Duration(milliseconds: 700), () {
+          if (mounted) setState(() => _showBonusPopup = false);
+        });
+      }
     } else {
       HapticFeedback.mediumImpact();
       setState(() {
@@ -314,10 +329,12 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
       return _buildGameOverScreen();
     }
 
-    final double progress = (_remainingMs / _initialTimeMs).clamp(0.0, 1.0);
-    final Color timerColor = _remainingMs <= 15000
+    final double progress = (_initialTimeMs > 0 ? _remainingMs / _initialTimeMs : 0.0).clamp(0.0, 1.0);
+    final int warnRedMs = min(15000, (_initialTimeMs * 0.15).round());
+    final int warnPeachMs = min(40000, (_initialTimeMs * 0.35).round());
+    final Color timerColor = _remainingMs <= warnRedMs
         ? Catppuccin.red
-        : _remainingMs <= 40000
+        : _remainingMs <= warnPeachMs
             ? Catppuccin.peach
             : Catppuccin.green;
 
@@ -403,9 +420,9 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
                                 color: Catppuccin.green,
                                 borderRadius: BorderRadius.circular(10),
                               ),
-                              child: const Text(
-                                '+10s ⚡',
-                                style: TextStyle(
+                              child: Text(
+                                '+${_bonusSeconds}s ⚡',
+                                style: const TextStyle(
                                   color: Catppuccin.crust,
                                   fontWeight: FontWeight.w900,
                                   fontSize: 13,

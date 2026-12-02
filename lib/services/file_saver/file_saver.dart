@@ -54,4 +54,22 @@ class FileSaverService {
       ),
     );
   }
+
+  /// Partage une image/fichier binaire (ex: Story PNG 9:16) via la feuille de partage système
+  static Future<void> shareBytes({
+    required String fileName,
+    required Uint8List bytes,
+    required String mimeType,
+    String? subject,
+  }) async {
+    final xfile = await createShareBytesXFile(fileName, bytes, mimeType);
+    await SharePlus.instance.share(
+      ShareParams(
+        files: [xfile],
+        fileNameOverrides: [fileName],
+        subject: subject ?? fileName,
+        title: subject ?? fileName,
+      ),
+    );
+  }
 }

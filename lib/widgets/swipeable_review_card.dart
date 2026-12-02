@@ -127,6 +127,7 @@ class _SwipeableReviewCardState extends State<SwipeableReviewCard>
     }
 
     final rating = widget.swipeMapping.ratingFor(mappedDir);
+    if (rating == SwipeMapping.noneRating) return null;
     return _SwipeStyle(
       rating: rating,
       label: SwipeMapping.ratingOverlayLabel(rating),
@@ -188,18 +189,23 @@ class _SwipeableReviewCardState extends State<SwipeableReviewCard>
   }
 
   void _onPanUpdate(DragUpdateDetails details) {
-    if (_isFlyingOut) return;
-    final factor = widget.canSwipe ? 1.0 : 0.25;
+    if (_isFlyingOut || widget.swipeMapping.isAllDisabled) return;
+    final candidate = _dragOffset + details.delta;
+    final candidateDir = _resolveDirection(candidate);
+    final hasDirAction = candidateDir == _SwipeDir.none || _styleForDir(candidateDir) != null;
+    final factor = (widget.canSwipe && hasDirAction) ? 1.0 : 0.25;
     final next = _dragOffset + details.delta * factor;
     final dir = _resolveDirection(next);
     final mag = _primaryMagnitude(next, dir);
 
-    if (widget.canSwipe) {
+    if (widget.canSwipe && _styleForDir(dir) != null) {
       final crossed = mag >= _thresholdPx;
       if (crossed && !_crossedThreshold) {
         HapticFeedback.selectionClick();
       }
       _crossedThreshold = crossed;
+    } else {
+      _crossedThreshold = false;
     }
 
     setState(() {
@@ -262,10 +268,10 @@ class _SwipeableReviewCardState extends State<SwipeableReviewCard>
 
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
-      onPanStart: _onPanStart,
-      onPanUpdate: _onPanUpdate,
-      onPanEnd: _onPanEnd,
-      onPanCancel: () => _animateSpringBack(),
+      onPanStart: widget.swipeMapping.isAllDisabled ? null : _onPanStart,
+      onPanUpdate: widget.swipeMapping.isAllDisabled ? null : _onPanUpdate,
+      onPanEnd: widget.swipeMapping.isAllDisabled ? null : _onPanEnd,
+      onPanCancel: widget.swipeMapping.isAllDisabled ? null : () => _animateSpringBack(),
       child: Transform.translate(
         offset: _dragOffset,
         child: Transform.rotate(

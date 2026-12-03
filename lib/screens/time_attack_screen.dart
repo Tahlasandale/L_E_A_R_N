@@ -14,12 +14,13 @@ import '../services/fsrs_service.dart';
 import '../services/storage_service.dart';
 import '../theme/catppuccin.dart';
 import '../widgets/adaptive_text.dart';
+import '../widgets/edit_card_modal.dart';
 import '../widgets/kawaii_button.dart';
 
 /// Mode Survie "Time Attack" :
-/// Durée initiale et bonus par bonne réponse configurables dans les réglages.
-/// Met à jour FSRS (rating 4 sur bonne réponse, rating 1 + failTimestamp sur erreur),
-/// la streak quotidienne et les statistiques + record personnel.
+/// Interface et ergonomie alignées sur le mode entraînement QCM (aperçu agrandi par appui long,
+/// feedback 2 phases avec affichage en grand de la bonne réponse, actions rapides Demain / Modifier / Supprimer),
+/// enrichies du chronomètre en direct qui se met en pause pendant la révélation et les modales.
 class TimeAttackScreen extends StatefulWidget {
   final List<ReviewItem> sessionItems;
   final List<Flashcard> poolCards;
@@ -42,17 +43,24 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
   late final int _bonusTimeMs;
 
   late final Random _rng;
+  late List<ReviewItem> _sessionItems;
+  late List<Flashcard> _localPoolCards;
   late List<ReviewItem> _deckCycle;
   int _cursor = 0;
+  int _questionNonce = 0;
 
   Timer? _tickTimer;
-  Timer? _feedbackTimer;
+  Timer? _phase1Timer;
+  Timer? _phase2Timer;
   Timer? _bonusPopupTimer;
 
   int _remainingMs = 0;
   bool _isGameOver = false;
   bool _isLocked = false;
+  bool _isModalOpen = false;
+  bool _showBigCorrectAnswer = false;
   bool _showBonusPopup = false;
+  String? _zoomedChoice;
 
   int _score = 0;
   int _answeredCount = 0;
@@ -65,16 +73,22 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
   String? _correctAnswer;
   late CardDirectionMode _directionMode;
 
+  bool get _isTimerPaused => _isLocked || _isModalOpen;
+
   @override
   void initState() {
     super.initState();
     _rng = widget.random ?? Random();
+    _sessionItems = List<ReviewItem>.from(widget.sessionItems);
+    _localPoolCards = List<Flashcard>.from(widget.poolCards);
+
     final settings = Provider.of<SettingsProvider>(context, listen: false);
     _initialTimeMs = settings.timeAttackInitialSeconds * 1000;
     _bonusSeconds = settings.timeAttackBonusSeconds;
     _bonusTimeMs = _bonusSeconds * 1000;
     _remainingMs = _initialTimeMs;
     _directionMode = settings.cardDirectionMode;
+
     _rebuildDeckCycle();
     _loadCurrentChoices();
     _startTicker();
@@ -83,13 +97,14 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
   @override
   void dispose() {
     _tickTimer?.cancel();
-    _feedbackTimer?.cancel();
+    _phase1Timer?.cancel();
+    _phase2Timer?.cancel();
     _bonusPopupTimer?.cancel();
     super.dispose();
   }
 
   void _rebuildDeckCycle() {
-    _deckCycle = widget.sessionItems.map((item) {
+    _deckCycle = _sessionItems.map((item) {
       final isRev = switch (_directionMode) {
         CardDirectionMode.normal => false,
         CardDirectionMode.reversed => true,
@@ -123,7 +138,7 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
     }
 
     if (distractors.length < 3) {
-      final shuffledPool = List<Flashcard>.from(widget.poolCards)..shuffle(_rng);
+      final shuffledPool = List<Flashcard>.from(_localPoolCards)..shuffle(_rng);
       for (final c in shuffledPool) {
         final a = answerOf(c);
         if (a != correct && a.isNotEmpty) {
@@ -139,13 +154,29 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
       _correctAnswer = correct;
       _selectedAnswer = null;
       _isLocked = false;
+      _showBigCorrectAnswer = false;
+      _zoomedChoice = null;
     });
+  }
+
+  void _advanceToNextCard() {
+    if (!mounted || _isGameOver) return;
+    if (_deckCycle.isEmpty) {
+      _finishGame();
+      return;
+    }
+    _cursor++;
+    if (_cursor >= _deckCycle.length) {
+      _rebuildDeckCycle();
+    }
+    _questionNonce++;
+    _loadCurrentChoices();
   }
 
   void _startTicker() {
     _tickTimer?.cancel();
     _tickTimer = Timer.periodic(const Duration(milliseconds: 100), (_) {
-      if (!mounted || _isGameOver) return;
+      if (!mounted || _isGameOver || _isTimerPaused) return;
       if (_remainingMs <= 100) {
         _finishGame();
       } else {
@@ -158,13 +189,18 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
 
   Future<void> _finishGame() async {
     _tickTimer?.cancel();
-    _feedbackTimer?.cancel();
+    _phase1Timer?.cancel();
+    _phase2Timer?.cancel();
     _bonusPopupTimer?.cancel();
     if (_isGameOver) return;
 
     setState(() {
       _remainingMs = 0;
       _isGameOver = true;
+      _isLocked = false;
+      _isModalOpen = false;
+      _showBigCorrectAnswer = false;
+      _zoomedChoice = null;
     });
 
     final statsProvider = Provider.of<StatsProvider>(context, listen: false);
@@ -257,6 +293,7 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
       _bonusPopupTimer?.cancel();
       setState(() {
         _isLocked = true;
+        _zoomedChoice = null;
         _selectedAnswer = choice;
         if (_bonusTimeMs > 0) {
           _remainingMs += _bonusTimeMs;
@@ -276,38 +313,247 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
       HapticFeedback.mediumImpact();
       setState(() {
         _isLocked = true;
+        _zoomedChoice = null;
         _selectedAnswer = choice;
         _answeredCount++;
         _combo = 0;
       });
     }
 
-    _feedbackTimer?.cancel();
-    _feedbackTimer = Timer(Duration(milliseconds: isCorrect ? 220 : 550), () {
+    // Phase 1 (450ms) : feedback vert/rouge sur les choix (chrono en pause)
+    final durationMs = (settingsProvider.qcmGoodAnswerDuration * 1000).round();
+    _phase1Timer?.cancel();
+    _phase2Timer?.cancel();
+    _phase1Timer = Timer(const Duration(milliseconds: 450), () {
       if (!mounted || _isGameOver) return;
-      _cursor++;
-      if (_cursor >= _deckCycle.length) {
-        _rebuildDeckCycle();
-      }
-      _loadCurrentChoices();
+      setState(() {
+        _showBigCorrectAnswer = true;
+      });
+
+      // Phase 2 (durée QCM configurée, ~1s) : grande carte bonne réponse (chrono en pause)
+      _phase2Timer = Timer(Duration(milliseconds: durationMs), () {
+        if (!mounted || _isGameOver) return;
+        _advanceToNextCard();
+      });
     });
+  }
+
+  Future<void> _skipToTomorrow() async {
+    if (_isLocked || _isGameOver || _deckCycle.isEmpty) return;
+    HapticFeedback.lightImpact();
+    _phase1Timer?.cancel();
+    _phase2Timer?.cancel();
+
+    final storage = Provider.of<StorageService>(context, listen: false);
+    final card = _currentItem.card;
+    final now = DateTime.now();
+    card.dueDate = DateTime(now.year, now.month, now.day + 1);
+    await storage.saveCard(card);
+
+    if (!mounted) return;
+    _sessionItems.removeWhere((item) => item.card.id == card.id);
+    _deckCycle.removeWhere((item) => item.card.id == card.id);
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        backgroundColor: Catppuccin.mantle,
+        duration: Duration(milliseconds: 1100),
+        content: Text(
+          '⏰ Carte reportée à demain (FSRS inchangé) !',
+          style: TextStyle(color: Catppuccin.lavender, fontWeight: FontWeight.bold),
+        ),
+      ),
+    );
+
+    if (_deckCycle.isEmpty) {
+      await _finishGame();
+      return;
+    }
+    _cursor = _cursor % _deckCycle.length;
+    _questionNonce++;
+    _loadCurrentChoices();
+  }
+
+  Future<void> _openEditModal() async {
+    if (_isLocked || _isGameOver || _deckCycle.isEmpty) return;
+    _phase1Timer?.cancel();
+    _phase2Timer?.cancel();
+
+    final item = _currentItem;
+    final storage = Provider.of<StorageService>(context, listen: false);
+    final deckProvider = Provider.of<DeckProvider>(context, listen: false);
+
+    setState(() {
+      _isModalOpen = true;
+      _zoomedChoice = null;
+    });
+
+    bool? saved;
+    try {
+      saved = await EditCardModal.show(
+        context,
+        initialFront: item.card.front,
+        initialBack: item.card.back,
+        isReversedDisplay: item.isReversed,
+        onSave: (newFront, newBack) async {
+          item.card.front = newFront.trim();
+          item.card.back = newBack.trim();
+          await deckProvider.updateCard(item.card);
+          await storage.saveCard(item.card);
+        },
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isModalOpen = false);
+      }
+    }
+
+    if (saved == true && mounted && !_isGameOver) {
+      _loadCurrentChoices();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: Catppuccin.mantle,
+          duration: Duration(milliseconds: 1100),
+          content: Text(
+            '✏️ Carte modifiée et choix mis à jour !',
+            style: TextStyle(color: Catppuccin.sky, fontWeight: FontWeight.bold),
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _confirmDeleteCard() async {
+    if (_isLocked || _isGameOver || _deckCycle.isEmpty) return;
+    _phase1Timer?.cancel();
+    _phase2Timer?.cancel();
+
+    final card = _currentItem.card;
+    final deckProvider = Provider.of<DeckProvider>(context, listen: false);
+
+    setState(() {
+      _isModalOpen = true;
+      _zoomedChoice = null;
+    });
+
+    bool deleted = false;
+    try {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: Catppuccin.mantle,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+          title: const Row(
+            children: [
+              Text('🗑️ ', style: TextStyle(fontSize: 22)),
+              Text(
+                'Supprimer la carte ?',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Catppuccin.red),
+              ),
+            ],
+          ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Cette carte sera définitivement supprimée du paquet :',
+                style: TextStyle(color: Catppuccin.subtext, fontSize: 13),
+              ),
+              const SizedBox(height: 10),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Catppuccin.surface0,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Catppuccin.surface1),
+                ),
+                child: Text(
+                  card.front,
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Catppuccin.text,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Annuler', style: TextStyle(color: Catppuccin.subtext)),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Catppuccin.red,
+                foregroundColor: Catppuccin.crust,
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              ),
+              onPressed: () async {
+                Navigator.pop(ctx);
+                HapticFeedback.mediumImpact();
+                await deckProvider.deleteCard(card.id);
+                deleted = true;
+              },
+              child: const Text('Supprimer 🗑️', style: TextStyle(fontWeight: FontWeight.bold)),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _isModalOpen = false);
+      }
+    }
+
+    if (!mounted || !deleted || _isGameOver) return;
+
+    _sessionItems.removeWhere((item) => item.card.id == card.id);
+    _deckCycle.removeWhere((item) => item.card.id == card.id);
+    _localPoolCards.removeWhere((c) => c.id == card.id);
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        backgroundColor: Catppuccin.mantle,
+        duration: Duration(milliseconds: 1200),
+        content: Text('🗑️ Carte supprimée !', style: TextStyle(color: Catppuccin.red, fontWeight: FontWeight.bold)),
+      ),
+    );
+
+    if (_deckCycle.isEmpty) {
+      await _finishGame();
+      return;
+    }
+    _cursor = _cursor % _deckCycle.length;
+    _questionNonce++;
+    _loadCurrentChoices();
   }
 
   void _restartGame() {
     HapticFeedback.lightImpact();
     _tickTimer?.cancel();
-    _feedbackTimer?.cancel();
+    _phase1Timer?.cancel();
+    _phase2Timer?.cancel();
     _bonusPopupTimer?.cancel();
+    _sessionItems = List<ReviewItem>.from(widget.sessionItems);
+    _localPoolCards = List<Flashcard>.from(widget.poolCards);
     setState(() {
       _remainingMs = _initialTimeMs;
       _isGameOver = false;
       _isLocked = false;
+      _isModalOpen = false;
+      _showBigCorrectAnswer = false;
       _showBonusPopup = false;
+      _zoomedChoice = null;
       _score = 0;
       _answeredCount = 0;
       _combo = 0;
       _bestCombo = 0;
       _isNewRecord = false;
+      _questionNonce = 0;
     });
     _rebuildDeckCycle();
     _loadCurrentChoices();
@@ -323,9 +569,40 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
     return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}.$tenths';
   }
 
+  Widget _buildQuickActionChip({
+    required IconData icon,
+    required String label,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: color.withValues(alpha: 0.45), width: 1.5),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 14, color: color),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: TextStyle(color: color, fontWeight: FontWeight.w800, fontSize: 11.5),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (_isGameOver) {
+    if (_isGameOver || _deckCycle.isEmpty) {
       return _buildGameOverScreen();
     }
 
@@ -339,6 +616,7 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
             : Catppuccin.green;
 
     final item = _currentItem;
+    final transitionKey = '${item.instanceKey}_${item.isReversed}_$_questionNonce';
 
     return PopScope(
       onPopInvokedWithResult: (didPop, _) {
@@ -357,8 +635,10 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
               style: TextButton.styleFrom(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
               onPressed: () {
+                if (_isLocked) return;
                 HapticFeedback.lightImpact();
                 setState(() {
                   _directionMode = _directionMode.next;
@@ -366,7 +646,18 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
                 Provider.of<SettingsProvider>(context, listen: false)
                     .setCardDirectionMode(_directionMode);
                 _rebuildDeckCycle();
+                _questionNonce++;
                 _loadCurrentChoices();
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    backgroundColor: Catppuccin.mantle,
+                    duration: const Duration(milliseconds: 900),
+                    content: Text(
+                      '${_directionMode.emoji} Sens : ${_directionMode.label}',
+                      style: const TextStyle(color: Catppuccin.lavender, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                );
               },
               icon: Text(_directionMode.emoji, style: const TextStyle(fontSize: 15)),
               label: Text(
@@ -380,22 +671,37 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
                 ),
               ),
             ),
-            const SizedBox(width: 6),
+            const Padding(
+              padding: EdgeInsets.only(right: 10.0, left: 2.0),
+              child: Center(
+                child: Text(
+                  "(ง'̀-'́)ง",
+                  style: TextStyle(
+                    color: Catppuccin.peach,
+                    fontSize: 15,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ),
           ],
         ),
         body: SafeArea(
           child: Padding(
-            padding: const EdgeInsets.all(16.0),
+            padding: const EdgeInsets.fromLTRB(18.0, 10.0, 18.0, 18.0),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // --- HEADER ARCADE CHRONO + COMBO ---
+                // --- BANDEAU CHRONO COMPACT + SCORE / COMBO ---
                 Container(
-                  padding: const EdgeInsets.all(14),
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                   decoration: BoxDecoration(
                     color: Catppuccin.mantle,
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: timerColor, width: 2.5),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: _isTimerPaused ? Catppuccin.sky : timerColor,
+                      width: 2.5,
+                    ),
                   ),
                   child: Column(
                     children: [
@@ -405,11 +711,30 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
                             _formatTimer(_remainingMs),
                             style: TextStyle(
                               fontFamily: 'monospace',
-                              fontSize: 28,
+                              fontSize: 22,
                               fontWeight: FontWeight.w900,
                               color: timerColor,
                             ),
                           ),
+                          if (_isTimerPaused) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: Catppuccin.sky.withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(color: Catppuccin.sky),
+                              ),
+                              child: const Text(
+                                '⏸',
+                                style: TextStyle(
+                                  color: Catppuccin.sky,
+                                  fontWeight: FontWeight.w900,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ),
+                          ],
                           const SizedBox(width: 8),
                           AnimatedOpacity(
                             duration: const Duration(milliseconds: 180),
@@ -425,7 +750,7 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
                                 style: const TextStyle(
                                   color: Catppuccin.crust,
                                   fontWeight: FontWeight.w900,
-                                  fontSize: 13,
+                                  fontSize: 12.5,
                                 ),
                               ),
                             ),
@@ -442,18 +767,18 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
                               style: const TextStyle(
                                 color: Catppuccin.text,
                                 fontWeight: FontWeight.w900,
-                                fontSize: 13,
+                                fontSize: 12.5,
                               ),
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 7),
                       ClipRRect(
                         borderRadius: BorderRadius.circular(6),
                         child: LinearProgressIndicator(
                           value: progress,
-                          minHeight: 8,
+                          minHeight: 6,
                           backgroundColor: Catppuccin.surface0,
                           valueColor: AlwaysStoppedAnimation<Color>(timerColor),
                         ),
@@ -462,50 +787,192 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
                   ),
                 ),
 
-                const SizedBox(height: 14),
+                const SizedBox(height: 10),
 
-                // --- QUESTION ---
+                // --- FINE BARRE D'ACTIONS RAPIDES (IDENTIQUE AU MODE QCM) ---
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    _buildQuickActionChip(
+                      icon: Icons.next_plan_outlined,
+                      label: 'Demain',
+                      color: Catppuccin.lavender,
+                      onTap: _skipToTomorrow,
+                    ),
+                    const SizedBox(width: 8),
+                    _buildQuickActionChip(
+                      icon: Icons.edit_outlined,
+                      label: 'Modifier',
+                      color: Catppuccin.sky,
+                      onTap: _openEditModal,
+                    ),
+                    const SizedBox(width: 8),
+                    _buildQuickActionChip(
+                      icon: Icons.delete_outline_rounded,
+                      label: 'Supprimer',
+                      color: Catppuccin.red,
+                      onTap: _confirmDeleteCard,
+                    ),
+                  ],
+                ),
+
+                const SizedBox(height: 10),
+
+                // --- QUESTION BOX AVEC ANIMATION DE TRANSITION (IDENTIQUE AU MODE QCM) ---
                 Expanded(
                   flex: 4,
-                  child: Container(
-                    padding: const EdgeInsets.all(20),
-                    decoration: BoxDecoration(
-                      color: Catppuccin.mantle,
-                      borderRadius: BorderRadius.circular(26),
-                      border: Border.all(
-                        color: item.isReversed ? Catppuccin.mauve : Catppuccin.peach,
-                        width: 3.5,
-                      ),
-                    ),
-                    child: Center(
-                      child: SingleChildScrollView(
-                        physics: const BouncingScrollPhysics(),
-                        child: AdaptiveText(
-                          item.displayFront,
-                          maxFontSize: 25,
-                          minFontSize: 16,
-                          maxLines: 6,
-                          fontWeight: FontWeight.w900,
-                          color: Catppuccin.text,
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 300),
+                    transitionBuilder: (child, animation) {
+                      return SlideTransition(
+                        position: Tween<Offset>(
+                          begin: const Offset(0.08, 0.0),
+                          end: Offset.zero,
+                        ).animate(CurvedAnimation(parent: animation, curve: Curves.easeOutCubic)),
+                        child: FadeTransition(opacity: animation, child: child),
+                      );
+                    },
+                    child: Container(
+                      key: ValueKey('question_$transitionKey'),
+                      padding: const EdgeInsets.all(22),
+                      decoration: BoxDecoration(
+                        color: Catppuccin.mantle,
+                        borderRadius: BorderRadius.circular(28),
+                        border: Border.all(
+                          color: item.isReversed ? Catppuccin.mauve : Catppuccin.blue,
+                          width: 4,
                         ),
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Color(0x33000000),
+                            offset: Offset(0, 8),
+                            blurRadius: 15,
+                          ),
+                        ],
+                      ),
+                      child: Column(
+                        children: [
+                          if (item.isReversed)
+                            Container(
+                              margin: const EdgeInsets.only(bottom: 8),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: Catppuccin.mauve.withValues(alpha: 0.15),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: const Text(
+                                'VERSO 🔄',
+                                style: TextStyle(
+                                  color: Catppuccin.mauve,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            ),
+                          Expanded(
+                            child: Center(
+                              child: SingleChildScrollView(
+                                physics: const BouncingScrollPhysics(),
+                                child: AdaptiveText(
+                                  item.displayFront,
+                                  maxFontSize: 26,
+                                  minFontSize: 16,
+                                  maxLines: 8,
+                                  fontWeight: FontWeight.w900,
+                                  color: Catppuccin.text,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
                 ),
 
-                const SizedBox(height: 14),
+                const SizedBox(height: 16),
 
-                // --- 4 CHOIX ---
+                // --- ZONE DES RÉPONSES + GRANDE RÉPONSE + ZOOM LONG-PRESS ---
                 Expanded(
                   flex: 5,
-                  child: Column(
+                  child: Stack(
                     children: [
-                      for (int i = 0; i < _currentChoices.length; i++) ...[
-                        if (i > 0) const SizedBox(height: 10),
-                        Expanded(
-                          child: _buildChoiceButton(_currentChoices[i]),
+                      AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 300),
+                        transitionBuilder: (child, animation) {
+                          return SlideTransition(
+                            position: Tween<Offset>(
+                              begin: const Offset(0.08, 0.0),
+                              end: Offset.zero,
+                            ).animate(CurvedAnimation(parent: animation, curve: Curves.easeOutCubic)),
+                            child: FadeTransition(opacity: animation, child: child),
+                          );
+                        },
+                        child: _showBigCorrectAnswer
+                            ? _buildBigCorrectAnswerBox()
+                            : _buildChoicesColumn(transitionKey),
+                      ),
+
+                      if (_zoomedChoice != null)
+                        Positioned.fill(
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 150),
+                            padding: const EdgeInsets.all(20),
+                            decoration: BoxDecoration(
+                              color: Catppuccin.mantle,
+                              borderRadius: BorderRadius.circular(24),
+                              border: Border.all(color: Catppuccin.mauve, width: 4.5),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Color(0x66000000),
+                                  offset: Offset(0, 8),
+                                  blurRadius: 20,
+                                ),
+                              ],
+                            ),
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                const Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Icon(Icons.zoom_in, color: Catppuccin.mauve, size: 20),
+                                    SizedBox(width: 8),
+                                    Text(
+                                      'Aperçu agrandi',
+                                      style: TextStyle(
+                                        color: Catppuccin.mauve,
+                                        fontWeight: FontWeight.bold,
+                                        fontSize: 13,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 12),
+                                Expanded(
+                                  child: Center(
+                                    child: SingleChildScrollView(
+                                      physics: const BouncingScrollPhysics(),
+                                      child: AdaptiveText(
+                                        _zoomedChoice!,
+                                        maxFontSize: 28,
+                                        minFontSize: 15,
+                                        maxLines: 12,
+                                        fontWeight: FontWeight.w900,
+                                        color: Catppuccin.text,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                const Text(
+                                  'Relâche pour revenir à la liste 👆',
+                                  style: TextStyle(color: Catppuccin.overlay, fontSize: 11),
+                                ),
+                              ],
+                            ),
+                          ),
                         ),
-                      ],
                     ],
                   ),
                 ),
@@ -513,6 +980,84 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
             ),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildChoicesColumn(String keyId) {
+    return Column(
+      key: ValueKey('choices_$keyId'),
+      children: [
+        for (int i = 0; i < _currentChoices.length; i++) ...[
+          if (i > 0) const SizedBox(height: 10),
+          Expanded(
+            child: _buildChoiceButton(_currentChoices[i]),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildBigCorrectAnswerBox() {
+    final isCorrect = _selectedAnswer?.trim() == _correctAnswer;
+    final accentColor = isCorrect ? Catppuccin.green : Catppuccin.peach;
+
+    return Container(
+      key: const ValueKey('big_correct_answer'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(22),
+      decoration: BoxDecoration(
+        color: Catppuccin.mantle,
+        borderRadius: BorderRadius.circular(26),
+        border: Border.all(color: accentColor, width: 4),
+        boxShadow: [
+          BoxShadow(
+            color: accentColor.withValues(alpha: 0.25),
+            offset: const Offset(0, 6),
+            blurRadius: 16,
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                isCorrect ? Icons.check_circle_rounded : Icons.lightbulb_outline_rounded,
+                color: accentColor,
+                size: 24,
+              ),
+              const SizedBox(width: 8),
+              Text(
+                isCorrect ? 'EXCELLENT ! 🎉' : 'BONNE RÉPONSE : 💡',
+                style: TextStyle(
+                  color: accentColor,
+                  fontWeight: FontWeight.w900,
+                  fontSize: 15,
+                  letterSpacing: 1.1,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Expanded(
+            child: Center(
+              child: SingleChildScrollView(
+                physics: const BouncingScrollPhysics(),
+                child: AdaptiveText(
+                  _correctAnswer ?? '',
+                  maxFontSize: 28,
+                  minFontSize: 15,
+                  maxLines: 8,
+                  fontWeight: FontWeight.w900,
+                  color: Catppuccin.text,
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -525,25 +1070,43 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
     if (_isLocked) {
       if (choice.trim() == _correctAnswer) {
         bg = Catppuccin.green;
-        border = Catppuccin.green;
+        border = const Color(0xFF40A02B);
         textCol = Catppuccin.crust;
       } else if (choice == _selectedAnswer) {
         bg = Catppuccin.red;
-        border = Catppuccin.red;
+        border = const Color(0xFFD20F39);
         textCol = Catppuccin.crust;
       }
     }
 
     return GestureDetector(
       onTap: _isLocked ? null : () => _handleAnswer(choice),
+      onLongPressStart: (_) {
+        if (_isLocked) return;
+        HapticFeedback.mediumImpact();
+        setState(() => _zoomedChoice = choice);
+      },
+      onLongPressEnd: (_) {
+        setState(() => _zoomedChoice = null);
+      },
+      onLongPressCancel: () {
+        setState(() => _zoomedChoice = null);
+      },
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 140),
+        duration: const Duration(milliseconds: 200),
         width: double.infinity,
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
         decoration: BoxDecoration(
           color: bg,
           borderRadius: BorderRadius.circular(18),
           border: Border.all(color: border, width: 3),
+          boxShadow: [
+            BoxShadow(
+              color: border.withValues(alpha: 0.35),
+              offset: const Offset(0, 3),
+              blurRadius: 0,
+            ),
+          ],
         ),
         child: Center(
           child: AdaptiveText(

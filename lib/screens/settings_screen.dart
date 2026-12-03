@@ -1485,7 +1485,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 SizedBox(height: 12),
                 Text(
-                  'Kawaii Flashcards v1.5.0\n'
+                  'Kawaii Flashcards v1.5.1\n'
+                  '• Mode Time Attack aligné sur l\'entraînement QCM (aperçu agrandi par appui long, bonne réponse en grand avec chrono en pause, Demain / Modifier / Supprimer)\n'
                   '• Partage Story 9:16 PNG de tes Statistiques 📊 en un clic\n'
                   '• Time Attack configurable (durée de départ 30s–5min & bonus 0s–30s)\n'
                   '• Swipes configurables avec option « Aucun » (ou tout désactiver)\n'

@@ -169,7 +169,7 @@ void main() {
       await tester.pump(const Duration(seconds: 2));
       expect(find.text('00:43.0'), findsOneWidget);
 
-      // Carte 1 (bonne réponse A1) -> +5s ⚡ (00:48.0), 1/3 -> streak encore 0
+      // Carte 1 (bonne réponse A1) -> +5s ⚡ (00:48.0), chrono en pause pendant 450ms + 1000ms, 1/3 -> streak encore 0
       await tester.tap(find.text('A1'));
       await tester.pump();
       expect(find.text('+5s ⚡'), findsOneWidget);
@@ -177,7 +177,12 @@ void main() {
       expect(stats.todayReviewedCount, 1);
       expect(streak.currentStreak, 0);
 
-      await tester.pump(const Duration(milliseconds: 250));
+      // Phase 1 (450ms) + Phase 2 (1000ms) -> GRANDE RÉPONSE puis Q2 (chrono resté à 00:48.0 !)
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.text('EXCELLENT ! 🎉'), findsOneWidget);
+      expect(find.text('00:48.0'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 1100));
+      await tester.pumpAndSettle();
 
       // Carte 2 (bonne réponse A2) -> 2/3 -> streak encore 0
       await tester.tap(find.text('A2'));
@@ -185,7 +190,8 @@ void main() {
       expect(stats.todayReviewedCount, 2);
       expect(streak.currentStreak, 0);
 
-      await tester.pump(const Duration(milliseconds: 250));
+      await tester.pump(const Duration(milliseconds: 1600));
+      await tester.pumpAndSettle();
 
       // Carte 3 (A3) -> 3/3 -> streak validée à 1 !
       await tester.tap(find.text('A3'));

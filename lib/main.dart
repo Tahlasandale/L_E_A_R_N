@@ -63,6 +63,7 @@ void main() async {
   final settingsProvider = SettingsProvider();
   try {
     await settingsProvider.init();
+    await settingsProvider.applyScreenOrientation();
   } catch (e) {
     debugPrint('SettingsProvider init error: $e');
   }

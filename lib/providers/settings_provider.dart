@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/review_item.dart';
 import '../models/review_log.dart';
@@ -67,6 +68,61 @@ extension DashboardStatTypeX on DashboardStatType {
   }
 }
 
+enum ScreenOrientationMode {
+  auto,
+  portraitUp,
+  portraitAny,
+  landscapeLeft,
+  landscapeRight,
+  landscapeBoth,
+}
+
+extension ScreenOrientationModeX on ScreenOrientationMode {
+  String get storageName => name;
+
+  String get label => switch (this) {
+        ScreenOrientationMode.auto => 'Libre (Auto)',
+        ScreenOrientationMode.portraitUp => 'Portrait ↑',
+        ScreenOrientationMode.portraitAny => 'Portrait ↕',
+        ScreenOrientationMode.landscapeLeft => 'Paysage ←',
+        ScreenOrientationMode.landscapeRight => 'Paysage →',
+        ScreenOrientationMode.landscapeBoth => 'Paysage ↔',
+      };
+
+  List<DeviceOrientation> get deviceOrientations => switch (this) {
+        ScreenOrientationMode.auto => const [
+            DeviceOrientation.portraitUp,
+            DeviceOrientation.portraitDown,
+            DeviceOrientation.landscapeLeft,
+            DeviceOrientation.landscapeRight,
+          ],
+        ScreenOrientationMode.portraitUp => const [
+            DeviceOrientation.portraitUp,
+          ],
+        ScreenOrientationMode.portraitAny => const [
+            DeviceOrientation.portraitUp,
+            DeviceOrientation.portraitDown,
+          ],
+        ScreenOrientationMode.landscapeLeft => const [
+            DeviceOrientation.landscapeLeft,
+          ],
+        ScreenOrientationMode.landscapeRight => const [
+            DeviceOrientation.landscapeRight,
+          ],
+        ScreenOrientationMode.landscapeBoth => const [
+            DeviceOrientation.landscapeLeft,
+            DeviceOrientation.landscapeRight,
+          ],
+      };
+
+  static ScreenOrientationMode fromStorageName(String? raw) {
+    for (final m in ScreenOrientationMode.values) {
+      if (m.name == raw) return m;
+    }
+    return ScreenOrientationMode.auto;
+  }
+}
+
 class SettingsProvider with ChangeNotifier {
   final String? customDirectoryPath;
   final bool enablePersistence;
@@ -99,6 +155,7 @@ class SettingsProvider with ChangeNotifier {
     DashboardStatType.dueCards,
     DashboardStatType.streak,
   ];
+  ScreenOrientationMode _screenOrientationMode = ScreenOrientationMode.auto;
 
   double get desiredRetention => _desiredRetention;
   int get desiredRetentionPercent => (_desiredRetention * 100).round();
@@ -129,6 +186,9 @@ class SettingsProvider with ChangeNotifier {
   int get dashboardStatCount => _dashboardStatCount;
   List<DashboardStatType> get dashboardStatSlots =>
       List<DashboardStatType>.unmodifiable(_dashboardStatSlots);
+  ScreenOrientationMode get screenOrientationMode => _screenOrientationMode;
+  bool get isOrientationLocked =>
+      _screenOrientationMode != ScreenOrientationMode.auto;
 
   String formatTimeAttackInitialLabel() {
     final s = _timeAttackInitialSeconds;
@@ -189,6 +249,7 @@ class SettingsProvider with ChangeNotifier {
       'dashboardStatCount': _dashboardStatCount,
       'dashboardStatSlots':
           _dashboardStatSlots.map((s) => s.storageName).toList(),
+      'screenOrientationMode': _screenOrientationMode.storageName,
       if (_lastAutoOptimizeSundayKey != null)
         'lastAutoOptimizeSundayKey': _lastAutoOptimizeSundayKey,
       if (_lastOptimizationReport != null)
@@ -293,6 +354,12 @@ class SettingsProvider with ChangeNotifier {
           DashboardStatTypeX.fromStorageName(raw[2]?.toString()),
         ];
       }
+    }
+    if (data.containsKey('screenOrientationMode') &&
+        data['screenOrientationMode'] is String) {
+      _screenOrientationMode = ScreenOrientationModeX.fromStorageName(
+        data['screenOrientationMode'] as String,
+      );
     }
 
     notifyListeners();
@@ -401,6 +468,23 @@ class SettingsProvider with ChangeNotifier {
     _dashboardStatSlots = List<DashboardStatType>.from(_dashboardStatSlots)
       ..[index] = type;
     notifyListeners();
+    await _saveSettings();
+  }
+
+  /// Applique l'orientation préférée au système (Android/iOS)
+  Future<void> applyScreenOrientation() async {
+    if (kIsWeb || !enablePersistence) return;
+    await SystemChrome.setPreferredOrientations(
+      _screenOrientationMode.deviceOrientations,
+    );
+  }
+
+  /// Met à jour et applique le verrouillage d'orientation de l'écran
+  Future<void> setScreenOrientationMode(ScreenOrientationMode mode) async {
+    if (_screenOrientationMode == mode) return;
+    _screenOrientationMode = mode;
+    notifyListeners();
+    await applyScreenOrientation();
     await _saveSettings();
   }
 

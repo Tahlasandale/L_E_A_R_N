@@ -1208,6 +1208,138 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 24),
 
+          // --- ORIENTATION DE L'ÉCRAN (VERROUILLAGE ROTATION) ---
+          Consumer<SettingsProvider>(
+            builder: (context, settingsProvider, _) {
+              final mode = settingsProvider.screenOrientationMode;
+              final isLocked = settingsProvider.isOrientationLocked;
+
+              return Container(
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  color: Catppuccin.mantle,
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(color: Catppuccin.surface0, width: 2.5),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Text('📱', style: TextStyle(fontSize: 24)),
+                        const SizedBox(width: 10),
+                        const Expanded(
+                          child: Text(
+                            'Orientation de l\'écran',
+                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Catppuccin.text),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: (isLocked ? Catppuccin.mauve : Catppuccin.green).withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: isLocked ? Catppuccin.mauve : Catppuccin.green,
+                            ),
+                          ),
+                          child: Text(
+                            isLocked ? 'Verrouillée' : 'Libre',
+                            style: TextStyle(
+                              color: isLocked ? Catppuccin.mauve : Catppuccin.green,
+                              fontWeight: FontWeight.w900,
+                              fontSize: 11.5,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        settingsProvider.setScreenOrientationMode(
+                          isLocked ? ScreenOrientationMode.auto : ScreenOrientationMode.portraitUp,
+                        );
+                      },
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Verrouiller la rotation',
+                                  style: TextStyle(color: Catppuccin.text, fontWeight: FontWeight.bold, fontSize: 14),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  isLocked
+                                      ? 'Sens fixé : ${mode.label}'
+                                      : 'L\'écran tourne automatiquement selon l\'appareil.',
+                                  style: const TextStyle(color: Catppuccin.subtext, fontSize: 12),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Switch(
+                            activeThumbColor: Catppuccin.mauve,
+                            value: isLocked,
+                            onChanged: (lock) {
+                              HapticFeedback.selectionClick();
+                              settingsProvider.setScreenOrientationMode(
+                                lock ? ScreenOrientationMode.portraitUp : ScreenOrientationMode.auto,
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (isLocked) ...[
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final option in const [
+                            ScreenOrientationMode.portraitUp,
+                            ScreenOrientationMode.portraitAny,
+                            ScreenOrientationMode.landscapeLeft,
+                            ScreenOrientationMode.landscapeRight,
+                            ScreenOrientationMode.landscapeBoth,
+                          ])
+                            ChoiceChip(
+                              label: Text(
+                                option.label,
+                                style: TextStyle(
+                                  color: mode == option ? Catppuccin.crust : Catppuccin.text,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 12,
+                                ),
+                              ),
+                              selected: mode == option,
+                              selectedColor: Catppuccin.mauve,
+                              backgroundColor: Catppuccin.crust,
+                              side: BorderSide(
+                                color: mode == option ? Catppuccin.mauve : Catppuccin.surface0,
+                              ),
+                              onSelected: (_) {
+                                HapticFeedback.selectionClick();
+                                settingsProvider.setScreenOrientationMode(option);
+                              },
+                            ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 24),
+
           // --- MODE COLLES (DURÉE BONNE RÉPONSE) ---
           Consumer<SettingsProvider>(
             builder: (context, settingsProvider, _) {
@@ -1594,11 +1726,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 SizedBox(height: 12),
                 Text(
-                  'Kawaii Flashcards v1.7.0\n'
-                  '• Camembert d\'état global des cartes (Sues / Non sues / Jamais vues) & temps passé par jour (moyenne 7j)\n'
-                  '• Accueil personnalisable : 1 à 3 slots de stats au choix (défaut : Jamais vues, À réviser, Série)\n'
-                  '• Série de bonnes réponses QCM + Quotas & Boss Duel unifiés sur les 3 modes\n'
-                  '• Heatmap calibrée sur le seuil de streak & Time Attack aligné sur le QCM\n'
+                  'Kawaii Flashcards v1.8.0\n'
+                  '• Écran d\'accueil 100 % responsive sans scroll (Portrait & Paysage 2 colonnes)\n'
+                  '• Verrouillage configurable de l\'orientation de l\'écran dans les Réglages\n'
+                  '• Camembert d\'état global des cartes & temps passé par jour (moyenne 7j)\n'
+                  '• Accueil personnalisable (1 à 3 slots) & Série QCM + Quotas/Boss unifiés\n'
                   '• Auto-optimisation FSRS-4.5 (style Anki) + Migrations Zéro-Perte v5',
                   style: TextStyle(color: Catppuccin.subtext, fontSize: 13, height: 1.5),
                 ),

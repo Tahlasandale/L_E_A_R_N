@@ -650,52 +650,69 @@ class _DashboardScreenState extends State<DashboardScreen> {
           ? const Center(child: CircularProgressIndicator(color: Catppuccin.sky))
           : decks.isEmpty
               ? _buildEmptyState()
-              : SingleChildScrollView(
-                  padding: const EdgeInsets.all(20.0),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      // --- PROGRESSION CARD ---
-                      Container(
-                        padding: const EdgeInsets.all(20),
+              : SafeArea(
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      final isLandscape =
+                          constraints.maxWidth >= 600 || constraints.maxHeight < 460;
+                      final isCompactH = constraints.maxHeight < 600;
+                      final double btnH = isLandscape
+                          ? (constraints.maxHeight < 340 ? 44 : 50)
+                          : (isCompactH ? 46 : 52);
+                      final double btnGap = isCompactH ? 8 : 11;
+
+                      final progressionCard = Container(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: isCompactH ? 9 : 12,
+                        ),
                         decoration: BoxDecoration(
                           color: Catppuccin.mantle,
-                          borderRadius: BorderRadius.circular(28),
-                          border: Border.all(color: Catppuccin.blue, width: 4),
+                          borderRadius: BorderRadius.circular(24),
+                          border: Border.all(color: Catppuccin.blue, width: 3.5),
                           boxShadow: const [
                             BoxShadow(
                               color: Catppuccin.surface0,
-                              offset: Offset(0, 8),
+                              offset: Offset(0, 6),
                               blurRadius: 0,
                             ),
                           ],
                         ),
                         child: Column(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Text(
-                              r'\(^ヮ^)/',
-                              style: TextStyle(
-                                fontSize: 24,
-                                color: Catppuccin.text,
-                                fontWeight: FontWeight.bold,
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Text(
+                                    r'\(^ヮ^)/',
+                                    style: TextStyle(
+                                      fontSize: isCompactH ? 17 : 20,
+                                      color: Catppuccin.text,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    'Progression',
+                                    style: TextStyle(
+                                      fontSize: isCompactH ? 15 : 17,
+                                      fontWeight: FontWeight.bold,
+                                      color: Catppuccin.text,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                            const SizedBox(height: 6),
-                            const Text(
-                              'Progression',
-                              style: TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.bold,
-                                color: Catppuccin.text,
-                              ),
-                            ),
-                            const SizedBox(height: 14),
+                            SizedBox(height: isCompactH ? 6 : 10),
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceAround,
                               children: [
                                 for (int i = 0; i < settingsProvider.dashboardStatCount; i++) ...[
                                   if (i > 0)
-                                    Container(width: 2, height: 34, color: Catppuccin.surface0),
+                                    Container(width: 2, height: 30, color: Catppuccin.surface0),
                                   Expanded(
                                     child: _buildDashboardStatSlot(
                                       type: settingsProvider.dashboardStatSlots[i],
@@ -708,135 +725,203 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 ],
                               ],
                             ),
-                            const SizedBox(height: 12),
+                            SizedBox(height: isCompactH ? 6 : 9),
                             // Pilule Quotas du jour
                             Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                               decoration: BoxDecoration(
                                 color: Catppuccin.crust,
-                                borderRadius: BorderRadius.circular(12),
+                                borderRadius: BorderRadius.circular(10),
                                 border: Border.all(color: Catppuccin.surface0),
                               ),
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  const Text('🎯 Quotas : ', style: TextStyle(color: Catppuccin.subtext, fontSize: 11.5, fontWeight: FontWeight.bold)),
-                                  Text(
-                                    'Nouv. ${statsProvider.todayNewCardsCount}/$quotaNewStr',
-                                    style: const TextStyle(color: Catppuccin.sky, fontSize: 11.5, fontWeight: FontWeight.w900),
-                                  ),
-                                  const Text('  •  ', style: TextStyle(color: Catppuccin.overlay)),
-                                  Text(
-                                    'Total ${statsProvider.todayReviewedCount}/$quotaRevStr',
-                                    style: const TextStyle(color: Catppuccin.blue, fontSize: 11.5, fontWeight: FontWeight.w900),
-                                  ),
-                                ],
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    const Text('🎯 Quotas : ', style: TextStyle(color: Catppuccin.subtext, fontSize: 11.5, fontWeight: FontWeight.bold)),
+                                    Text(
+                                      'Nouv. ${statsProvider.todayNewCardsCount}/$quotaNewStr',
+                                      style: const TextStyle(color: Catppuccin.sky, fontSize: 11.5, fontWeight: FontWeight.w900),
+                                    ),
+                                    const Text('  •  ', style: TextStyle(color: Catppuccin.overlay)),
+                                    Text(
+                                      'Total ${statsProvider.todayReviewedCount}/$quotaRevStr',
+                                      style: const TextStyle(color: Catppuccin.blue, fontSize: 11.5, fontWeight: FontWeight.w900),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
-                            const SizedBox(height: 12),
+                            SizedBox(height: isCompactH ? 6 : 8),
                             _buildStreakBanner(streakProvider, statsProvider, settingsProvider),
                           ],
                         ),
-                      ),
-                      const SizedBox(height: 22),
+                      );
 
-                      // --- CHIPS SÉLECTION DE PAQUETS ---
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      final deckSelector = Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          const Expanded(
-                            child: Text(
-                              'Paquets à réviser :',
-                              style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Catppuccin.text),
-                            ),
-                          ),
                           Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
+                              const Expanded(
+                                child: Text(
+                                  'Paquets à réviser :',
+                                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: Catppuccin.text),
+                                ),
+                              ),
                               TextButton(
+                                style: TextButton.styleFrom(
+                                  minimumSize: Size.zero,
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                ),
                                 onPressed: deckProvider.selectAllDecks,
                                 child: const Text('Tout', style: TextStyle(color: Catppuccin.sky, fontSize: 12, fontWeight: FontWeight.bold)),
                               ),
                               TextButton(
+                                style: TextButton.styleFrom(
+                                  minimumSize: Size.zero,
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                ),
                                 onPressed: deckProvider.clearSelection,
                                 child: const Text('Aucun', style: TextStyle(color: Catppuccin.overlay, fontSize: 12)),
                               ),
                             ],
                           ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8.0,
-                        runSpacing: 8.0,
-                        children: deckProvider.activeDecks.map((deck) {
-                          final isSelected = deckProvider.selectedDeckIds.contains(deck.id);
-                          final due = deckProvider.getDueCardsCountForDeck(deck);
+                          const SizedBox(height: 4),
+                          Expanded(
+                            child: SingleChildScrollView(
+                              physics: const BouncingScrollPhysics(),
+                              child: Wrap(
+                                spacing: 6.0,
+                                runSpacing: 6.0,
+                                children: deckProvider.activeDecks.map((deck) {
+                                  final isSelected = deckProvider.selectedDeckIds.contains(deck.id);
+                                  final due = deckProvider.getDueCardsCountForDeck(deck);
 
-                          return FilterChip(
-                            label: Text(
-                              '${deck.name} ($due)',
-                              style: TextStyle(
-                                color: isSelected ? Catppuccin.crust : Catppuccin.text,
-                                fontWeight: FontWeight.bold,
+                                  return FilterChip(
+                                    visualDensity: VisualDensity.compact,
+                                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                    label: Text(
+                                      '${deck.name} ($due)',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        color: isSelected ? Catppuccin.crust : Catppuccin.text,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                    selected: isSelected,
+                                    selectedColor: Catppuccin.sky,
+                                    backgroundColor: Catppuccin.mantle,
+                                    side: BorderSide(
+                                      color: isSelected ? Catppuccin.sky : Catppuccin.surface0,
+                                      width: 1.8,
+                                    ),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                                    onSelected: (_) => deckProvider.toggleDeckSelection(deck.id),
+                                  );
+                                }).toList(),
                               ),
                             ),
-                            selected: isSelected,
-                            selectedColor: Catppuccin.sky,
-                            backgroundColor: Catppuccin.mantle,
-                            side: BorderSide(
-                              color: isSelected ? Catppuccin.sky : Catppuccin.surface0,
-                              width: 2,
-                            ),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-                            onSelected: (_) => deckProvider.toggleDeckSelection(deck.id),
-                          );
-                        }).toList(),
-                      ),
-                      const SizedBox(height: 28),
-
-                      // --- BOUTONS D'ACTION PRINCIPAUX ---
-                      KawaiiButton(
-                        height: 56,
-                        onPressed: _startClassicReview,
-                        child: const Text('Révision Classique 🃏', style: TextStyle(fontSize: 17)),
-                      ),
-                      const SizedBox(height: 14),
-                      KawaiiButton.secondary(
-                        height: 56,
-                        onPressed: _startQcm,
-                        child: const Text('Entraînement QCM 📝', style: TextStyle(fontSize: 17)),
-                      ),
-                      const SizedBox(height: 14),
-                      // --- MODE TIME ATTACK ---
-                      GestureDetector(
-                        onTap: _startTimeAttack,
-                        child: Container(
-                          height: 54,
-                          decoration: BoxDecoration(
-                            color: Catppuccin.peach,
-                            borderRadius: BorderRadius.circular(24),
-                            border: Border.all(color: Catppuccin.surface0, width: 3.5),
-                            boxShadow: const [
-                              BoxShadow(
-                                color: Catppuccin.surface0,
-                                offset: Offset(0, 5),
-                                blurRadius: 0,
-                              ),
-                            ],
                           ),
-                          child: Center(
-                            child: Text(
-                              'Time Attack ⏱️ (${settingsProvider.formatTimeAttackInitialLabel()} • +${settingsProvider.timeAttackBonusSeconds}s)',
-                              style: const TextStyle(
-                                color: Catppuccin.crust,
-                                fontWeight: FontWeight.w900,
-                                fontSize: 16,
+                        ],
+                      );
+
+                      final actionButtons = <Widget>[
+                        KawaiiButton(
+                          height: btnH,
+                          onPressed: _startClassicReview,
+                          child: const Text('Révision Classique 🃏', style: TextStyle(fontSize: 16)),
+                        ),
+                        SizedBox(height: btnGap),
+                        KawaiiButton.secondary(
+                          height: btnH,
+                          onPressed: _startQcm,
+                          child: const Text('Entraînement QCM 📝', style: TextStyle(fontSize: 16)),
+                        ),
+                        SizedBox(height: btnGap),
+                        GestureDetector(
+                          onTap: _startTimeAttack,
+                          child: Container(
+                            height: btnH - 2,
+                            decoration: BoxDecoration(
+                              color: Catppuccin.peach,
+                              borderRadius: BorderRadius.circular(22),
+                              border: Border.all(color: Catppuccin.surface0, width: 3.5),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Catppuccin.surface0,
+                                  offset: Offset(0, 4),
+                                  blurRadius: 0,
+                                ),
+                              ],
+                            ),
+                            child: Center(
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                                  child: Text(
+                                    'Time Attack ⏱️ (${settingsProvider.formatTimeAttackInitialLabel()} • +${settingsProvider.timeAttackBonusSeconds}s)',
+                                    style: const TextStyle(
+                                      color: Catppuccin.crust,
+                                      fontWeight: FontWeight.w900,
+                                      fontSize: 15.5,
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                    ],
+                      ];
+
+                      return Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 16.0,
+                          vertical: isCompactH ? 8.0 : 12.0,
+                        ),
+                        child: isLandscape
+                            ? Row(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Expanded(
+                                    flex: 6,
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                                      children: [
+                                        progressionCard,
+                                        const SizedBox(height: 8),
+                                        Expanded(child: deckSelector),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 14),
+                                  Expanded(
+                                    flex: 4,
+                                    child: Column(
+                                      mainAxisAlignment: MainAxisAlignment.center,
+                                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                                      children: actionButtons,
+                                    ),
+                                  ),
+                                ],
+                              )
+                            : Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  progressionCard,
+                                  SizedBox(height: isCompactH ? 8 : 12),
+                                  Expanded(child: deckSelector),
+                                  SizedBox(height: isCompactH ? 8 : 12),
+                                  ...actionButtons,
+                                ],
+                              ),
+                      );
+                    },
                   ),
                 ),
     );

@@ -11,6 +11,7 @@ class StatsStoryCard extends StatelessWidget {
   final int todayNewCards;
   final int accuracyPercent;
   final int bestTimeAttackScore;
+  final int bestQcmStreak;
   final int totalReviewsAllTime;
   final bool bossCompletedToday;
   final List<DailyStatsEntry> heatmapEntries; // 98 jours = 14 semaines * 7
@@ -26,6 +27,7 @@ class StatsStoryCard extends StatelessWidget {
     required this.todayNewCards,
     required this.accuracyPercent,
     required this.bestTimeAttackScore,
+    this.bestQcmStreak = 0,
     required this.totalReviewsAllTime,
     required this.bossCompletedToday,
     required this.heatmapEntries,
@@ -35,6 +37,8 @@ class StatsStoryCard extends StatelessWidget {
 
   Color _heatmapColor(int level) {
     switch (level) {
+      case -1:
+        return Catppuccin.surface1.withValues(alpha: 0.8);
       case 1:
         return Catppuccin.green.withValues(alpha: 0.28);
       case 2:
@@ -210,7 +214,38 @@ class StatsStoryCard extends StatelessWidget {
             ],
           ),
 
-          const SizedBox(height: 12),
+          const SizedBox(height: 8),
+
+          // Bandeau compact Record QCM
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: Catppuccin.mantle,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: Catppuccin.sky.withValues(alpha: 0.45), width: 1.5),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Text('🎯', style: TextStyle(fontSize: 13)),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    'Meilleure série QCM : ×$bestQcmStreak',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Catppuccin.sky,
+                      fontWeight: FontWeight.w900,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          const SizedBox(height: 10),
 
           // Heatmap d'activité compacte (14 semaines)
           Expanded(
@@ -268,7 +303,7 @@ class StatsStoryCard extends StatelessWidget {
                         children: List.generate(7, (d) {
                           final idx = w * 7 + d;
                           final level = idx < heatmapEntries.length
-                              ? heatmapEntries[idx].intensityLevel
+                              ? heatmapEntries[idx].intensityLevelForThreshold(minCardsForStreak)
                               : 0;
                           return Container(
                             width: 13,

@@ -1485,14 +1485,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 SizedBox(height: 12),
                 Text(
-                  'Kawaii Flashcards v1.5.1\n'
-                  '• Mode Time Attack aligné sur l\'entraînement QCM (aperçu agrandi par appui long, bonne réponse en grand avec chrono en pause, Demain / Modifier / Supprimer)\n'
-                  '• Partage Story 9:16 PNG de tes Statistiques 📊 en un clic\n'
-                  '• Time Attack configurable (durée de départ 30s–5min & bonus 0s–30s)\n'
-                  '• Swipes configurables avec option « Aucun » (ou tout désactiver)\n'
-                  '• Seuil quotidien de streak 🔥 & minimum de nouvelles cartes garanties en début de session\n'
-                  '• Auto-optimisation FSRS-4.5 (style Anki) + FSRS en jours & inspecteur par carte\n'
-                  '• Migrations Zéro-Perte v5 : paramètres, cartes & historique 100% préservés',
+                  'Kawaii Flashcards v1.6.0\n'
+                  '• Série de bonnes réponses QCM (compteur en direct, record Stats & partage Story 9:16)\n'
+                  '• Quotas quotidiens, nouvelles cartes prioritaires & Boss Duel unifiés sur Révision, QCM et Time Attack\n'
+                  '• Heatmap d\'activité calibrée dynamiquement sur le seuil quotidien de streak\n'
+                  '• Mode Time Attack aligné sur le QCM (appui long, chrono en pause sur révélation & modales)\n'
+                  '• Auto-optimisation FSRS-4.5 (style Anki) + FSRS en jours & Migrations Zéro-Perte v5',
                   style: TextStyle(color: Catppuccin.subtext, fontSize: 13, height: 1.5),
                 ),
               ],

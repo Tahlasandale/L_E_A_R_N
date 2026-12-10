@@ -32,6 +32,8 @@ class _StatsScreenState extends State<StatsScreen> {
 
   Color _heatmapColor(int level) {
     switch (level) {
+      case -1:
+        return Catppuccin.surface1.withValues(alpha: 0.75);
       case 1:
         return Catppuccin.green.withValues(alpha: 0.25);
       case 2:
@@ -65,6 +67,11 @@ class _StatsScreenState extends State<StatsScreen> {
       statsProvider.allTimeBestTimeAttackScore,
       settingsProvider.bestTimeAttackScore,
     );
+    final bestQcm = max(
+      statsProvider.allTimeBestQcmStreak,
+      settingsProvider.bestQcmStreak,
+    );
+    final streakThreshold = settingsProvider.minCardsForStreak;
 
     const int weeks = 14;
     final gridEntries = statsProvider.getHeatmapEntries(weeks: weeks, nowOverride: refNow);
@@ -93,6 +100,7 @@ class _StatsScreenState extends State<StatsScreen> {
                       today: today,
                       accuracyPercent: accuracyPercent,
                       bestTimeAttackScore: bestTA,
+                      bestQcmStreak: bestQcm,
                       heatmapEntries: gridEntries,
                       statsProvider: statsProvider,
                       streakProvider: streakProvider,
@@ -231,6 +239,70 @@ class _StatsScreenState extends State<StatsScreen> {
               ),
             ],
           ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: _buildBentoCard(
+                  emoji: '🎯',
+                  title: 'Série QCM',
+                  accent: Catppuccin.sky,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '×$bestQcm',
+                        style: const TextStyle(
+                          fontSize: 28,
+                          fontWeight: FontWeight.w900,
+                          color: Catppuccin.sky,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Auj. : ×${today.bestQcmStreak}',
+                        style: const TextStyle(
+                          color: Catppuccin.subtext,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _buildBentoCard(
+                  emoji: '🏆',
+                  title: 'Boss vaincus',
+                  accent: Catppuccin.yellow,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${statsProvider.totalBossDefeated}',
+                        style: const TextStyle(
+                          fontSize: 28,
+                          fontWeight: FontWeight.w900,
+                          color: Catppuccin.yellow,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '${statsProvider.totalReviewsAllTime} rév. cumulées',
+                        style: const TextStyle(
+                          color: Catppuccin.subtext,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
 
           const SizedBox(height: 20),
 
@@ -313,7 +385,9 @@ class _StatsScreenState extends State<StatsScreen> {
                                       height: 16,
                                       margin: const EdgeInsets.only(bottom: 4),
                                       decoration: BoxDecoration(
-                                        color: _heatmapColor(entry.intensityLevel),
+                                        color: _heatmapColor(
+                                          entry.intensityLevelForThreshold(streakThreshold),
+                                        ),
                                         borderRadius: BorderRadius.circular(4),
                                         border: isSelected
                                             ? Border.all(color: Catppuccin.sky, width: 1.8)
@@ -337,7 +411,14 @@ class _StatsScreenState extends State<StatsScreen> {
                   children: [
                     const Text('Moins', style: TextStyle(color: Catppuccin.overlay, fontSize: 10)),
                     const SizedBox(width: 6),
-                    for (int lvl = 0; lvl <= 4; lvl++)
+                    for (final lvl in [
+                      0,
+                      if (streakThreshold > 1) -1,
+                      1,
+                      2,
+                      3,
+                      4,
+                    ])
                       Container(
                         width: 11,
                         height: 11,
@@ -349,6 +430,15 @@ class _StatsScreenState extends State<StatsScreen> {
                       ),
                     const SizedBox(width: 3),
                     const Text('Plus', style: TextStyle(color: Catppuccin.overlay, fontSize: 10)),
+                    const Spacer(),
+                    Text(
+                      'Seuil : $streakThreshold/j',
+                      style: const TextStyle(
+                        color: Catppuccin.subtext,
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 12),
@@ -617,6 +707,7 @@ class _StatsScreenState extends State<StatsScreen> {
     required DailyStatsEntry today,
     required int accuracyPercent,
     required int bestTimeAttackScore,
+    required int bestQcmStreak,
     required List<DailyStatsEntry> heatmapEntries,
     required StatsProvider statsProvider,
     required StreakProvider streakProvider,
@@ -649,6 +740,7 @@ class _StatsScreenState extends State<StatsScreen> {
                 todayNewCards: today.newCardsCount,
                 accuracyPercent: accuracyPercent,
                 bestTimeAttackScore: bestTimeAttackScore,
+                bestQcmStreak: bestQcmStreak,
                 totalReviewsAllTime: statsProvider.totalReviewsAllTime,
                 bossCompletedToday: today.bossCompleted,
                 heatmapEntries: heatmapEntries,

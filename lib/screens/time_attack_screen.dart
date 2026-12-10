@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:isar/isar.dart';
 import 'package:provider/provider.dart';
 import '../models/flashcard.dart';
 import '../models/review_item.dart';
@@ -14,23 +15,31 @@ import '../services/fsrs_service.dart';
 import '../services/storage_service.dart';
 import '../theme/catppuccin.dart';
 import '../widgets/adaptive_text.dart';
+import '../widgets/boss_battle_header.dart';
 import '../widgets/edit_card_modal.dart';
 import '../widgets/kawaii_button.dart';
 
 /// Mode Survie "Time Attack" :
 /// Interface et ergonomie alignées sur le mode entraînement QCM (aperçu agrandi par appui long,
 /// feedback 2 phases avec affichage en grand de la bonne réponse, actions rapides Demain / Modifier / Supprimer),
-/// enrichies du chronomètre en direct qui se met en pause pendant la révélation et les modales.
+/// enrichies du chronomètre en direct qui se met en pause pendant la révélation et les modales,
+/// et de la cohérence quota du jour + Boss Duel.
 class TimeAttackScreen extends StatefulWidget {
   final List<ReviewItem> sessionItems;
   final List<Flashcard> poolCards;
   final Random? random;
+  final bool isDailyQuotaSession;
+  final List<Id> sessionDeckIds;
+  final int prioritizeNewCardsCount;
 
   const TimeAttackScreen({
     super.key,
     required this.sessionItems,
     required this.poolCards,
     this.random,
+    this.isDailyQuotaSession = false,
+    this.sessionDeckIds = const [],
+    this.prioritizeNewCardsCount = 0,
   });
 
   @override
@@ -67,6 +76,16 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
   int _combo = 0;
   int _bestCombo = 0;
   bool _isNewRecord = false;
+
+  bool _isBossPhase = false;
+  bool _isCheckingBoss = false;
+  bool _wasBossVictory = false;
+  bool _didFinishDailyQuota = false;
+  int _bossTotalCount = 0;
+  int _bossRemainingCount = 0;
+  int _bossHitNonce = 0;
+  int _bossMissNonce = 0;
+  int _requeueSeq = 0;
 
   List<String> _currentChoices = [];
   String? _selectedAnswer;
@@ -113,7 +132,14 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
       return item.copyWith(isReversed: isRev);
     }).toList();
     if (widget.random == null) {
-      _deckCycle.shuffle(_rng);
+      if (widget.isDailyQuotaSession && widget.prioritizeNewCardsCount > 0 && _deckCycle.isNotEmpty) {
+        final pinCount = min(widget.prioritizeNewCardsCount, _deckCycle.length);
+        final pinned = _deckCycle.sublist(0, pinCount)..shuffle(_rng);
+        final rest = _deckCycle.sublist(pinCount)..shuffle(_rng);
+        _deckCycle = [...pinned, ...rest];
+      } else {
+        _deckCycle.shuffle(_rng);
+      }
     }
     _cursor = 0;
   }
@@ -159,18 +185,68 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
     });
   }
 
-  void _advanceToNextCard() {
+  Future<void> _advanceToNextCard() async {
     if (!mounted || _isGameOver) return;
     if (_deckCycle.isEmpty) {
-      _finishGame();
+      await _finishGame();
       return;
     }
     _cursor++;
     if (_cursor >= _deckCycle.length) {
+      if (widget.isDailyQuotaSession) {
+        if (_isBossPhase) {
+          await _finishGame(wasBossVictory: true);
+          return;
+        }
+        await _handleEndOfQuotaCycle();
+        return;
+      }
       _rebuildDeckCycle();
     }
     _questionNonce++;
     _loadCurrentChoices();
+  }
+
+  Future<void> _handleEndOfQuotaCycle() async {
+    if (_isCheckingBoss) return;
+    _isCheckingBoss = true;
+    try {
+      final storage = Provider.of<StorageService>(context, listen: false);
+      final statsProvider = Provider.of<StatsProvider>(context, listen: false);
+      final deckProvider = Provider.of<DeckProvider>(context, listen: false);
+
+      if (!statsProvider.todayBossCompleted) {
+        final targetDeckIds = widget.sessionDeckIds.isNotEmpty
+            ? widget.sessionDeckIds
+            : deckProvider.selectedDeckIds.toList();
+        final failedCards = await storage.getTopFailedCardsLastWeek(
+          deckIds: targetDeckIds,
+          limit: 3,
+        );
+        if (failedCards.isNotEmpty && mounted) {
+          final bossItems = deckProvider.buildReviewItems(
+            failedCards,
+            directionMode: _directionMode,
+          );
+          setState(() {
+            _isBossPhase = true;
+            _deckCycle = bossItems;
+            _cursor = 0;
+            _bossTotalCount = bossItems.length;
+            _bossRemainingCount = bossItems.length;
+            _questionNonce++;
+          });
+          _loadCurrentChoices();
+          return;
+        }
+      }
+    } finally {
+      _isCheckingBoss = false;
+    }
+
+    if (mounted) {
+      await _finishGame(wasQuotaCompleted: true);
+    }
   }
 
   void _startTicker() {
@@ -187,7 +263,10 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
     });
   }
 
-  Future<void> _finishGame() async {
+  Future<void> _finishGame({
+    bool wasBossVictory = false,
+    bool wasQuotaCompleted = false,
+  }) async {
     _tickTimer?.cancel();
     _phase1Timer?.cancel();
     _phase2Timer?.cancel();
@@ -195,7 +274,11 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
     if (_isGameOver) return;
 
     setState(() {
-      _remainingMs = 0;
+      if (!wasBossVictory && !wasQuotaCompleted) {
+        _remainingMs = 0;
+      }
+      _wasBossVictory = wasBossVictory;
+      _didFinishDailyQuota = wasQuotaCompleted || wasBossVictory;
       _isGameOver = true;
       _isLocked = false;
       _isModalOpen = false;
@@ -242,29 +325,41 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
     final deckName = card.deck.value?.name ?? 'default';
     final rating = isCorrect ? 4 : 1;
 
-    // Mise à jour FSRS immédiate + streak + stats
-    final result = FsrsService.calculateNextReview(
-      reps: card.reps,
-      interval: card.interval,
-      ease: card.ease,
-      stability: card.hasFsrsState ? card.stability : null,
-      difficulty: card.hasFsrsState ? card.difficulty : null,
-      lapses: card.lapses,
-      lastReviewed: card.lastReviewed,
-      rating: rating,
-      desiredRetention: settingsProvider.desiredRetention,
-      maxIntervalDays: settingsProvider.maxIntervalDays,
-      weights: settingsProvider.fsrsWeights,
-      referenceTime: now,
-    );
-    card.reps = result.reps;
-    card.interval = result.interval;
-    card.ease = result.ease;
-    card.stability = result.stability;
-    card.difficulty = result.difficulty;
-    card.lapses = result.lapses;
-    card.dueDate = result.dueDate;
-    card.lastReviewed = now;
+    // Mise à jour FSRS immédiate + streak + stats (y compris mode Boss)
+    final today = DateTime(now.year, now.month, now.day);
+    final dueDay = DateTime(card.dueDate.year, card.dueDate.month, card.dueDate.day);
+    final isCardDue = !dueDay.isAfter(today);
+
+    if (!_isBossPhase || !isCorrect || isCardDue) {
+      final result = FsrsService.calculateNextReview(
+        reps: card.reps,
+        interval: card.interval,
+        ease: card.ease,
+        stability: card.hasFsrsState ? card.stability : null,
+        difficulty: card.hasFsrsState ? card.difficulty : null,
+        lapses: card.lapses,
+        lastReviewed: card.lastReviewed,
+        rating: rating,
+        desiredRetention: settingsProvider.desiredRetention,
+        maxIntervalDays: settingsProvider.maxIntervalDays,
+        weights: settingsProvider.fsrsWeights,
+        referenceTime: now,
+      );
+      card.reps = result.reps;
+      card.interval = result.interval;
+      card.ease = result.ease;
+      card.stability = result.stability;
+      card.difficulty = result.difficulty;
+      card.lapses = result.lapses;
+      card.dueDate = result.dueDate;
+      card.lastReviewed = now;
+    } else {
+      card.ease = double.parse((card.ease + 0.05).clamp(1.3, 3.0).toStringAsFixed(2));
+      if (card.hasFsrsState) {
+        card.difficulty = (card.difficulty - 0.15).clamp(1.0, 10.0);
+      }
+      card.lastReviewed = now;
+    }
     if (!isCorrect) {
       card.recordFail(now: now);
     }
@@ -277,7 +372,7 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
         rating: rating,
         elapsedDays: elapsedDays,
         prevReps: prevReps,
-        source: 'time_attack',
+        source: _isBossPhase ? 'boss' : 'time_attack',
       ),
     );
     statsProvider.recordReview(rating: rating, wasNewCard: wasNewCard, nowOverride: now);
@@ -287,6 +382,21 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
       todayReviewedCount: todayReviewed,
       minCardsForStreak: settingsProvider.minCardsForStreak,
     );
+
+    if (_isBossPhase) {
+      if (isCorrect) {
+        _bossRemainingCount = max(0, _bossRemainingCount - 1);
+        _bossHitNonce++;
+        if (_bossRemainingCount == 0) {
+          statsProvider.recordBossVictory(nowOverride: now);
+        }
+      } else {
+        _bossMissNonce++;
+        _deckCycle.add(
+          item.copyWith(instanceKey: '${card.id}_ta_boss_retry_${++_requeueSeq}'),
+        );
+      }
+    }
 
     if (isCorrect) {
       HapticFeedback.lightImpact();
@@ -553,6 +663,14 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
       _combo = 0;
       _bestCombo = 0;
       _isNewRecord = false;
+      _isBossPhase = false;
+      _wasBossVictory = false;
+      _didFinishDailyQuota = false;
+      _bossTotalCount = 0;
+      _bossRemainingCount = 0;
+      _bossHitNonce = 0;
+      _bossMissNonce = 0;
+      _requeueSeq = 0;
       _questionNonce = 0;
     });
     _rebuildDeckCycle();
@@ -789,34 +907,44 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
 
                 const SizedBox(height: 10),
 
-                // --- FINE BARRE D'ACTIONS RAPIDES (IDENTIQUE AU MODE QCM) ---
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    _buildQuickActionChip(
-                      icon: Icons.next_plan_outlined,
-                      label: 'Demain',
-                      color: Catppuccin.lavender,
-                      onTap: _skipToTomorrow,
-                    ),
-                    const SizedBox(width: 8),
-                    _buildQuickActionChip(
-                      icon: Icons.edit_outlined,
-                      label: 'Modifier',
-                      color: Catppuccin.sky,
-                      onTap: _openEditModal,
-                    ),
-                    const SizedBox(width: 8),
-                    _buildQuickActionChip(
-                      icon: Icons.delete_outline_rounded,
-                      label: 'Supprimer',
-                      color: Catppuccin.red,
-                      onTap: _confirmDeleteCard,
-                    ),
-                  ],
-                ),
-
-                const SizedBox(height: 10),
+                // --- BOSS HEADER OU FINE BARRE D'ACTIONS RAPIDES ---
+                if (_isBossPhase) ...[
+                  BossBattleHeader(
+                    hpRemaining: _bossRemainingCount,
+                    maxHp: _bossTotalCount,
+                    cardFailCount: item.card.recentFailCount(),
+                    hitNonce: _bossHitNonce,
+                    missNonce: _bossMissNonce,
+                  ),
+                  const SizedBox(height: 10),
+                ] else ...[
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      _buildQuickActionChip(
+                        icon: Icons.next_plan_outlined,
+                        label: 'Demain',
+                        color: Catppuccin.lavender,
+                        onTap: _skipToTomorrow,
+                      ),
+                      const SizedBox(width: 8),
+                      _buildQuickActionChip(
+                        icon: Icons.edit_outlined,
+                        label: 'Modifier',
+                        color: Catppuccin.sky,
+                        onTap: _openEditModal,
+                      ),
+                      const SizedBox(width: 8),
+                      _buildQuickActionChip(
+                        icon: Icons.delete_outline_rounded,
+                        label: 'Supprimer',
+                        color: Catppuccin.red,
+                        onTap: _confirmDeleteCard,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                ],
 
                 // --- QUESTION BOX AVEC ANIMATION DE TRANSITION (IDENTIQUE AU MODE QCM) ---
                 Expanded(
@@ -839,7 +967,9 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
                         color: Catppuccin.mantle,
                         borderRadius: BorderRadius.circular(28),
                         border: Border.all(
-                          color: item.isReversed ? Catppuccin.mauve : Catppuccin.blue,
+                          color: _isBossPhase
+                              ? Catppuccin.red
+                              : (item.isReversed ? Catppuccin.mauve : Catppuccin.blue),
                           width: 4,
                         ),
                         boxShadow: const [
@@ -852,7 +982,24 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
                       ),
                       child: Column(
                         children: [
-                          if (item.isReversed)
+                          if (_isBossPhase)
+                            Container(
+                              margin: const EdgeInsets.only(bottom: 8),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: Catppuccin.red.withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: const Text(
+                                '⚔️ QUESTION BOSS',
+                                style: TextStyle(
+                                  color: Catppuccin.red,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            )
+                          else if (item.isReversed)
                             Container(
                               margin: const EdgeInsets.only(bottom: 8),
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
@@ -1147,12 +1294,21 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
-                const Text(
-                  '⏱️ Temps écoulé !',
+                Text(
+                  _wasBossVictory
+                      ? '🏆 VICTOIRE BOSS ! 🏆'
+                      : _didFinishDailyQuota
+                          ? '🎯 Quota du jour terminé !'
+                          : '⏱️ Temps écoulé !',
+                  textAlign: TextAlign.center,
                   style: TextStyle(
-                    fontSize: 28,
+                    fontSize: 26,
                     fontWeight: FontWeight.w900,
-                    color: Catppuccin.peach,
+                    color: _wasBossVictory
+                        ? Catppuccin.yellow
+                        : _didFinishDailyQuota
+                            ? Catppuccin.green
+                            : Catppuccin.peach,
                   ),
                 ),
                 if (_isNewRecord) ...[

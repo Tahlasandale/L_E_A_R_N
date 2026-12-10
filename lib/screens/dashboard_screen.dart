@@ -59,7 +59,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  void _startClassicReview() {
+  Future<void> _startClassicReview() async {
     final deckProvider = Provider.of<DeckProvider>(context, listen: false);
     final reviewProvider = Provider.of<ReviewProvider>(context, listen: false);
     final settingsProvider = Provider.of<SettingsProvider>(context, listen: false);
@@ -107,7 +107,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             context,
             MaterialPageRoute(
               builder: (_) => ReviewScreen(
-                isDailyQuotaSession: true,
+                isDailyQuotaSession: !statsProvider.todayBossCompleted,
                 sessionDeckIds: selectedIds,
               ),
             ),
@@ -143,20 +143,68 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final deckProvider = Provider.of<DeckProvider>(context, listen: false);
     final reviewProvider = Provider.of<ReviewProvider>(context, listen: false);
     final settingsProvider = Provider.of<SettingsProvider>(context, listen: false);
+    final statsProvider = Provider.of<StatsProvider>(context, listen: false);
 
-    var cardsToReview = deckProvider.getDueCardsForSelected();
-    if (cardsToReview.isEmpty) {
+    final selectedIds = deckProvider.selectedDeckIds.toList();
+    final allDue = deckProvider.getDueCardsForSelected();
+    final remainingNewMin = max(0, settingsProvider.dailyMinNewCards - statsProvider.todayNewCardsCount);
+    final quotaCards = deckProvider.getDailyDueCardsForSelected(
+      dailyNewCardsLimit: settingsProvider.dailyNewCardsLimit,
+      dailyReviewCardsLimit: settingsProvider.dailyReviewCardsLimit,
+      dailyMinNewCards: settingsProvider.dailyMinNewCards,
+      todayNewCardsCount: statsProvider.todayNewCardsCount,
+      todayReviewedCount: statsProvider.todayReviewedCount,
+    );
+
+    if (quotaCards.isEmpty) {
       final allCards = deckProvider.getAllCardsForSelected();
       if (allCards.isEmpty) {
         _showNoCardsDialog('Aucune carte dans les paquets sélectionnés.');
         return;
       }
-      cardsToReview = allCards;
+
+      final String title = allDue.isEmpty
+          ? '✨ Aucune carte en attente !'
+          : '🎯 Quota du jour atteint !';
+      final String message = allDue.isEmpty
+          ? 'Tu as révisé toutes tes cartes dues. Veux-tu t\'entraîner librement en QCM sur les ${allCards.length} cartes sélectionnées ?'
+          : 'Tu as déjà atteint ta limite quotidienne (${statsProvider.todayReviewedCount} révisions). Veux-tu continuer en QCM libre sur les ${allCards.length} cartes sélectionnées ?';
+
+      _showAllCardsOptionDialog(
+        title: title,
+        message: message,
+        onConfirm: () async {
+          final poolCards = await deckProvider.getAllCardsPool();
+          final items = deckProvider.buildReviewItems(
+            allCards,
+            directionMode: settingsProvider.cardDirectionMode,
+          );
+          reviewProvider.initSession(
+            items: items,
+            isRandomOrder: _isRandomOrder,
+            directionMode: settingsProvider.cardDirectionMode,
+          );
+          if (!mounted) return;
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => QcmScreen(
+                poolCards: poolCards,
+                sessionItems: items,
+                isDailyQuotaSession: !statsProvider.todayBossCompleted,
+                sessionDeckIds: selectedIds,
+              ),
+            ),
+          );
+        },
+      );
+      return;
     }
 
+    final prioritizeNewCount = quotaCards.take(remainingNewMin).where((c) => c.reps == 0).length;
     final poolCards = await deckProvider.getAllCardsPool();
     final items = deckProvider.buildReviewItems(
-      cardsToReview,
+      quotaCards,
       directionMode: settingsProvider.cardDirectionMode,
     );
 
@@ -164,6 +212,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       items: items,
       isRandomOrder: _isRandomOrder,
       directionMode: settingsProvider.cardDirectionMode,
+      prioritizeNewCardsCount: prioritizeNewCount,
     );
     if (!mounted) return;
 
@@ -173,6 +222,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
         builder: (_) => QcmScreen(
           poolCards: poolCards,
           sessionItems: items,
+          isDailyQuotaSession: true,
+          sessionDeckIds: selectedIds,
         ),
       ),
     );
@@ -181,16 +232,63 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Future<void> _startTimeAttack() async {
     final deckProvider = Provider.of<DeckProvider>(context, listen: false);
     final settingsProvider = Provider.of<SettingsProvider>(context, listen: false);
+    final statsProvider = Provider.of<StatsProvider>(context, listen: false);
 
-    final selectedCards = deckProvider.getAllCardsForSelected();
-    if (selectedCards.isEmpty) {
-      _showNoCardsDialog('Aucune carte dans les paquets sélectionnés.');
+    final selectedIds = deckProvider.selectedDeckIds.toList();
+    final allDue = deckProvider.getDueCardsForSelected();
+    final remainingNewMin = max(0, settingsProvider.dailyMinNewCards - statsProvider.todayNewCardsCount);
+    final quotaCards = deckProvider.getDailyDueCardsForSelected(
+      dailyNewCardsLimit: settingsProvider.dailyNewCardsLimit,
+      dailyReviewCardsLimit: settingsProvider.dailyReviewCardsLimit,
+      dailyMinNewCards: settingsProvider.dailyMinNewCards,
+      todayNewCardsCount: statsProvider.todayNewCardsCount,
+      todayReviewedCount: statsProvider.todayReviewedCount,
+    );
+
+    if (quotaCards.isEmpty) {
+      final allCards = deckProvider.getAllCardsForSelected();
+      if (allCards.isEmpty) {
+        _showNoCardsDialog('Aucune carte dans les paquets sélectionnés.');
+        return;
+      }
+
+      final String title = allDue.isEmpty
+          ? '✨ Aucune carte en attente !'
+          : '🎯 Quota du jour atteint !';
+      final String message = allDue.isEmpty
+          ? 'Tu as révisé toutes tes cartes dues. Veux-tu lancer un Time Attack libre sur les ${allCards.length} cartes sélectionnées ?'
+          : 'Tu as déjà atteint ta limite quotidienne (${statsProvider.todayReviewedCount} révisions). Veux-tu lancer un Time Attack libre sur les ${allCards.length} cartes sélectionnées ?';
+
+      _showAllCardsOptionDialog(
+        title: title,
+        message: message,
+        onConfirm: () async {
+          final poolCards = await deckProvider.getAllCardsPool();
+          final items = deckProvider.buildReviewItems(
+            allCards,
+            directionMode: settingsProvider.cardDirectionMode,
+          );
+          if (!mounted) return;
+          Navigator.push(
+            context,
+            MaterialPageRoute(
+              builder: (_) => TimeAttackScreen(
+                sessionItems: items,
+                poolCards: poolCards,
+                isDailyQuotaSession: false,
+                sessionDeckIds: selectedIds,
+              ),
+            ),
+          );
+        },
+      );
       return;
     }
 
+    final prioritizeNewCount = quotaCards.take(remainingNewMin).where((c) => c.reps == 0).length;
     final poolCards = await deckProvider.getAllCardsPool();
     final items = deckProvider.buildReviewItems(
-      selectedCards,
+      quotaCards,
       directionMode: settingsProvider.cardDirectionMode,
     );
     if (!mounted) return;
@@ -201,6 +299,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
         builder: (_) => TimeAttackScreen(
           sessionItems: items,
           poolCards: poolCards,
+          isDailyQuotaSession: true,
+          sessionDeckIds: selectedIds,
+          prioritizeNewCardsCount: prioritizeNewCount,
         ),
       ),
     );

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:isar/isar.dart';
 import 'package:provider/provider.dart';
 import '../models/flashcard.dart';
 import '../models/review_item.dart';
@@ -14,17 +15,22 @@ import '../services/fsrs_service.dart';
 import '../services/storage_service.dart';
 import '../theme/catppuccin.dart';
 import '../widgets/adaptive_text.dart';
+import '../widgets/boss_battle_header.dart';
 import '../widgets/edit_card_modal.dart';
 import '../widgets/kawaii_button.dart';
 
 class QcmScreen extends StatefulWidget {
   final List<Flashcard> poolCards;
   final List<ReviewItem>? sessionItems;
+  final bool isDailyQuotaSession;
+  final List<Id> sessionDeckIds;
 
   const QcmScreen({
     super.key,
     required this.poolCards,
     this.sessionItems,
+    this.isDailyQuotaSession = false,
+    this.sessionDeckIds = const [],
   });
 
   @override
@@ -46,6 +52,13 @@ class _QcmScreenState extends State<QcmScreen> {
 
   int _correctCount = 0;
   int _totalAnswered = 0;
+  int _combo = 0;
+  int _bestSessionCombo = 0;
+  bool _isNewQcmRecord = false;
+  bool _isCheckingBoss = false;
+  bool _wasBossVictory = false;
+  int _bossHitNonce = 0;
+  int _bossMissNonce = 0;
 
   @override
   void initState() {
@@ -110,11 +123,22 @@ class _QcmScreenState extends State<QcmScreen> {
     if (item == null) return;
 
     final isCorrect = answer.trim() == _correctAnswer;
+    final wasBoss = reviewProvider.isBossMode;
     setState(() {
       _selectedAnswer = answer;
       _isAnswered = true;
       _totalAnswered++;
-      if (isCorrect) _correctCount++;
+      if (isCorrect) {
+        _correctCount++;
+        _combo++;
+        if (_combo > _bestSessionCombo) {
+          _bestSessionCombo = _combo;
+        }
+        if (wasBoss) _bossHitNonce++;
+      } else {
+        _combo = 0;
+        if (wasBoss) _bossMissNonce++;
+      }
     });
 
     final rating = isCorrect ? 4 : 1;
@@ -124,19 +148,42 @@ class _QcmScreenState extends State<QcmScreen> {
     final minCardsForStreak = settingsProvider.minCardsForStreak;
     final card = item.card;
     final wasNewCard = card.reps == 0;
+    final recordedCombo = _combo;
+
+    if (isCorrect && recordedCombo > 0) {
+      statsProvider?.recordQcmStreak(recordedCombo).then((isRecord) {
+        if (isRecord && mounted) {
+          setState(() => _isNewQcmRecord = true);
+        }
+      });
+      settingsProvider.updateBestQcmStreak(recordedCombo);
+    }
 
     _pendingRateCallback = () {
-      reviewProvider.rateCurrentCard(
-        rating: rating,
-        desiredRetention: desiredRetention,
-        maxIntervalDays: maxIntervalDays,
-        fsrsWeights: fsrsWeights,
-        minCardsForStreak: minCardsForStreak,
-        source: 'qcm',
-        storage: storage,
-        streakProvider: streakProvider,
-        statsProvider: statsProvider,
-      );
+      if (wasBoss) {
+        reviewProvider.rateBossCard(
+          rating: rating,
+          desiredRetention: desiredRetention,
+          maxIntervalDays: maxIntervalDays,
+          fsrsWeights: fsrsWeights,
+          minCardsForStreak: minCardsForStreak,
+          storage: storage,
+          streakProvider: streakProvider,
+          statsProvider: statsProvider,
+        );
+      } else {
+        reviewProvider.rateCurrentCard(
+          rating: rating,
+          desiredRetention: desiredRetention,
+          maxIntervalDays: maxIntervalDays,
+          fsrsWeights: fsrsWeights,
+          minCardsForStreak: minCardsForStreak,
+          source: 'qcm',
+          storage: storage,
+          streakProvider: streakProvider,
+          statsProvider: statsProvider,
+        );
+      }
     };
 
     // Sauvegarde sécurisée si le widget est démonté pendant la transition (sans notifyListeners)
@@ -207,19 +254,72 @@ class _QcmScreenState extends State<QcmScreen> {
       // Phase 2 : Affichage de la bonne réponse en grand pour la durée configurée
       final durationMs = (settingsProvider.qcmGoodAnswerDuration * 1000).round();
       _phase2Timer?.cancel();
-      _phase2Timer = Timer(Duration(milliseconds: durationMs), () {
+      _phase2Timer = Timer(Duration(milliseconds: durationMs), () async {
         if (!mounted) return;
         _flushPendingRating();
 
         if (!reviewProvider.isSessionFinished) {
           _loadChoicesForCurrentCard();
         } else {
-          setState(() {
-            _showBigCorrectAnswer = false;
-          });
+          await _handleEndOfQueue();
         }
       });
     });
+  }
+
+  Future<void> _handleEndOfQueue() async {
+    final reviewProvider = Provider.of<ReviewProvider>(context, listen: false);
+    if (reviewProvider.isBossMode) {
+      if (reviewProvider.isBossDefeated || reviewProvider.isSessionFinished) {
+        if (mounted) {
+          setState(() {
+            _wasBossVictory = true;
+            _showBigCorrectAnswer = false;
+          });
+        }
+      } else if (mounted) {
+        _loadChoicesForCurrentCard();
+      }
+      return;
+    }
+
+    if (_isCheckingBoss) return;
+    _isCheckingBoss = true;
+    try {
+      final storage = Provider.of<StorageService>(context, listen: false);
+      final statsProvider = Provider.of<StatsProvider>(context, listen: false);
+      final deckProvider = Provider.of<DeckProvider>(context, listen: false);
+      final settingsProvider = Provider.of<SettingsProvider>(context, listen: false);
+
+      if (widget.isDailyQuotaSession && !statsProvider.todayBossCompleted) {
+        final targetDeckIds = widget.sessionDeckIds.isNotEmpty
+            ? widget.sessionDeckIds
+            : deckProvider.selectedDeckIds.toList();
+        final failedCards = await storage.getTopFailedCardsLastWeek(
+          deckIds: targetDeckIds,
+          limit: 3,
+        );
+        if (failedCards.isNotEmpty && mounted) {
+          final bossItems = deckProvider.buildReviewItems(
+            failedCards,
+            directionMode: settingsProvider.cardDirectionMode,
+          );
+          reviewProvider.startBossDuel(bossItems);
+          _loadChoicesForCurrentCard();
+          return;
+        }
+      }
+    } catch (_) {
+      // Tests ou contexts sans StatsProvider
+    } finally {
+      _isCheckingBoss = false;
+    }
+
+    if (mounted) {
+      setState(() {
+        _showBigCorrectAnswer = false;
+      });
+    }
   }
 
   void _restartColle() {
@@ -232,6 +332,12 @@ class _QcmScreenState extends State<QcmScreen> {
     setState(() {
       _correctCount = 0;
       _totalAnswered = 0;
+      _combo = 0;
+      _bestSessionCombo = 0;
+      _isNewQcmRecord = false;
+      _wasBossVictory = false;
+      _bossHitNonce = 0;
+      _bossMissNonce = 0;
       _isAnswered = false;
       _selectedAnswer = null;
       _showBigCorrectAnswer = false;
@@ -300,7 +406,7 @@ class _QcmScreenState extends State<QcmScreen> {
     if (!reviewProvider.isSessionFinished) {
       _loadChoicesForCurrentCard();
     } else {
-      setState(() {});
+      await _handleEndOfQueue();
     }
   }
 
@@ -425,7 +531,7 @@ class _QcmScreenState extends State<QcmScreen> {
                 if (!reviewProvider.isSessionFinished) {
                   _loadChoicesForCurrentCard();
                 } else {
-                  setState(() {});
+                  await _handleEndOfQueue();
                 }
               }
             },
@@ -494,31 +600,40 @@ class _QcmScreenState extends State<QcmScreen> {
       },
       child: Scaffold(
         appBar: AppBar(
-          title: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              IconButton(
-                icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 16),
-                color: reviewProvider.canGoPrevious ? Catppuccin.sky : Catppuccin.surface1,
-                tooltip: 'Question précédente',
-                onPressed: reviewProvider.canGoPrevious ? _goToPreviousCard : null,
-              ),
-              Text(
-                '${reviewProvider.progressNumber} / ${reviewProvider.totalInSession}',
-                style: const TextStyle(
-                  color: Catppuccin.sky,
-                  fontWeight: FontWeight.bold,
-                  fontSize: 16,
+          title: reviewProvider.isBossMode
+              ? const Text(
+                  '⚔️ DUEL DU BOSS',
+                  style: TextStyle(
+                    color: Catppuccin.red,
+                    fontWeight: FontWeight.w900,
+                    fontSize: 17,
+                  ),
+                )
+              : Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 16),
+                      color: reviewProvider.canGoPrevious ? Catppuccin.sky : Catppuccin.surface1,
+                      tooltip: 'Question précédente',
+                      onPressed: reviewProvider.canGoPrevious ? _goToPreviousCard : null,
+                    ),
+                    Text(
+                      '${reviewProvider.progressNumber} / ${reviewProvider.totalInSession}',
+                      style: const TextStyle(
+                        color: Catppuccin.sky,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 16,
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.arrow_forward_ios_rounded, size: 16),
+                      color: reviewProvider.canGoNext ? Catppuccin.sky : Catppuccin.surface1,
+                      tooltip: 'Question suivante',
+                      onPressed: reviewProvider.canGoNext ? _goToNextCard : null,
+                    ),
+                  ],
                 ),
-              ),
-              IconButton(
-                icon: const Icon(Icons.arrow_forward_ios_rounded, size: 16),
-                color: reviewProvider.canGoNext ? Catppuccin.sky : Catppuccin.surface1,
-                tooltip: 'Question suivante',
-                onPressed: reviewProvider.canGoNext ? _goToNextCard : null,
-              ),
-            ],
-          ),
           actions: [
             TextButton.icon(
               style: TextButton.styleFrom(
@@ -602,29 +717,63 @@ class _QcmScreenState extends State<QcmScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // --- FINE BARRE D'ACTIONS RAPIDES ---
+                // --- BOSS HEADER OU ACTIONS RAPIDES + SÉRIE QCM ---
+                if (reviewProvider.isBossMode) ...[
+                  BossBattleHeader(
+                    hpRemaining: reviewProvider.bossHpRemaining,
+                    maxHp: reviewProvider.bossInitialCount,
+                    cardFailCount: item.card.recentFailCount(),
+                    hitNonce: _bossHitNonce,
+                    missNonce: _bossMissNonce,
+                  ),
+                  const SizedBox(height: 10),
+                ],
                 Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    _buildQuickActionChip(
-                      icon: Icons.next_plan_outlined,
-                      label: 'Demain',
-                      color: Catppuccin.lavender,
-                      onTap: _skipToTomorrow,
-                    ),
-                    const SizedBox(width: 8),
-                    _buildQuickActionChip(
-                      icon: Icons.edit_outlined,
-                      label: 'Modifier',
-                      color: Catppuccin.sky,
-                      onTap: _openEditModal,
-                    ),
-                    const SizedBox(width: 8),
-                    _buildQuickActionChip(
-                      icon: Icons.delete_outline_rounded,
-                      label: 'Supprimer',
-                      color: Catppuccin.red,
-                      onTap: _confirmDeleteCard,
+                    if (!reviewProvider.isBossMode) ...[
+                      _buildQuickActionChip(
+                        icon: Icons.next_plan_outlined,
+                        label: 'Demain',
+                        color: Catppuccin.lavender,
+                        onTap: _skipToTomorrow,
+                      ),
+                      const SizedBox(width: 6),
+                      _buildQuickActionChip(
+                        icon: Icons.edit_outlined,
+                        label: 'Modifier',
+                        color: Catppuccin.sky,
+                        onTap: _openEditModal,
+                      ),
+                      const SizedBox(width: 6),
+                      _buildQuickActionChip(
+                        icon: Icons.delete_outline_rounded,
+                        label: 'Supprimer',
+                        color: Catppuccin.red,
+                        onTap: _confirmDeleteCard,
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                      decoration: BoxDecoration(
+                        color: _combo > 0
+                            ? Catppuccin.peach.withValues(alpha: 0.16)
+                            : Catppuccin.surface0,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: _combo > 0 ? Catppuccin.peach : Catppuccin.surface1,
+                          width: 1.5,
+                        ),
+                      ),
+                      child: Text(
+                        '🔥 ×$_combo',
+                        style: TextStyle(
+                          color: _combo > 0 ? Catppuccin.peach : Catppuccin.subtext,
+                          fontWeight: FontWeight.w900,
+                          fontSize: 11.5,
+                        ),
+                      ),
                     ),
                   ],
                 ),
@@ -651,7 +800,9 @@ class _QcmScreenState extends State<QcmScreen> {
                         color: Catppuccin.mantle,
                         borderRadius: BorderRadius.circular(28),
                         border: Border.all(
-                          color: item.isReversed ? Catppuccin.mauve : Catppuccin.blue,
+                          color: reviewProvider.isBossMode
+                              ? Catppuccin.red
+                              : (item.isReversed ? Catppuccin.mauve : Catppuccin.blue),
                           width: 4,
                         ),
                         boxShadow: const [
@@ -664,7 +815,24 @@ class _QcmScreenState extends State<QcmScreen> {
                       ),
                       child: Column(
                         children: [
-                          if (item.isReversed)
+                          if (reviewProvider.isBossMode)
+                            Container(
+                              margin: const EdgeInsets.only(bottom: 8),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: Catppuccin.red.withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: const Text(
+                                '⚔️ QUESTION BOSS',
+                                style: TextStyle(
+                                  color: Catppuccin.red,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            )
+                          else if (item.isReversed)
                             Container(
                               margin: const EdgeInsets.only(bottom: 8),
                               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
@@ -950,21 +1118,47 @@ class _QcmScreenState extends State<QcmScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text(
-          'Colle Terminée ! 🎯',
-          style: TextStyle(fontWeight: FontWeight.w900, color: Catppuccin.sky),
+        title: Text(
+          _wasBossVictory ? '🏆 Boss Vaincu !' : 'Colle Terminée ! 🎯',
+          style: TextStyle(
+            fontWeight: FontWeight.w900,
+            color: _wasBossVictory ? Catppuccin.yellow : Catppuccin.sky,
+          ),
         ),
       ),
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(24.0),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const Text(
-                '🎉 (*^‿^*) 🎉',
-                style: TextStyle(fontSize: 48, color: Catppuccin.green, fontWeight: FontWeight.bold),
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24.0),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+              Text(
+                _wasBossVictory ? '🏆 (*^‿^*) 🏆' : '🎉 (*^‿^*) 🎉',
+                style: TextStyle(
+                  fontSize: 48,
+                  color: _wasBossVictory ? Catppuccin.yellow : Catppuccin.green,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
+              if (_isNewQcmRecord) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: Catppuccin.peach,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Text(
+                    '🔥 NOUVEAU RECORD SÉRIE QCM : ×$_bestSessionCombo !',
+                    style: const TextStyle(
+                      color: Catppuccin.crust,
+                      fontWeight: FontWeight.w900,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(height: 24),
               Container(
                 width: double.infinity,
@@ -972,7 +1166,10 @@ class _QcmScreenState extends State<QcmScreen> {
                 decoration: BoxDecoration(
                   color: Catppuccin.mantle,
                   borderRadius: BorderRadius.circular(28),
-                  border: Border.all(color: Catppuccin.blue, width: 3.5),
+                  border: Border.all(
+                    color: _wasBossVictory ? Catppuccin.yellow : Catppuccin.blue,
+                    width: 3.5,
+                  ),
                   boxShadow: const [
                     BoxShadow(
                       color: Color(0x33000000),
@@ -983,9 +1180,9 @@ class _QcmScreenState extends State<QcmScreen> {
                 ),
                 child: Column(
                   children: [
-                    const Text(
-                      'Score de la Session',
-                      style: TextStyle(
+                    Text(
+                      _wasBossVictory ? 'Journée validée en beauté !' : 'Score de la Session',
+                      style: const TextStyle(
                         color: Catppuccin.subtext,
                         fontSize: 16,
                         fontWeight: FontWeight.bold,
@@ -1002,10 +1199,11 @@ class _QcmScreenState extends State<QcmScreen> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      '$scorePercent% de réussite',
+                      '$scorePercent% de réussite  •  🔥 Meilleure série : ×$_bestSessionCombo',
+                      textAlign: TextAlign.center,
                       style: const TextStyle(
                         color: Catppuccin.text,
-                        fontSize: 16,
+                        fontSize: 14.5,
                         fontWeight: FontWeight.bold,
                       ),
                     ),
@@ -1039,6 +1237,7 @@ class _QcmScreenState extends State<QcmScreen> {
               ),
             ],
           ),
+        ),
         ),
       ),
     );

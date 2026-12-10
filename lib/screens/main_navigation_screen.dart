@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/deck_provider.dart';
@@ -26,6 +27,8 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
   late int _currentIndex;
   late final PageController _pageController;
   bool _isAutoOptimizing = false;
+  DateTime? _foregroundStart;
+  Timer? _timeFlushTimer;
 
   late final List<Widget> _screens = const [
     _KeepAlivePage(child: DashboardScreen()),
@@ -40,6 +43,12 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
     _currentIndex = widget.initialIndex.clamp(0, 3);
     _pageController = PageController(initialPage: _currentIndex);
     WidgetsBinding.instance.addObserver(this);
+    _foregroundStart = DateTime.now();
+    _timeFlushTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted && _foregroundStart != null) {
+        _flushElapsedTime(restartAfter: true);
+      }
+    });
     NotificationService().requestPermissions();
 
     WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -131,8 +140,25 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
     }
   }
 
+  void _flushElapsedTime({bool restartAfter = true}) {
+    final start = _foregroundStart;
+    final now = DateTime.now();
+    if (start != null) {
+      final elapsedSec = now.difference(start).inSeconds;
+      if (elapsedSec > 0 && mounted) {
+        try {
+          Provider.of<StatsProvider>(context, listen: false)
+              .addTimeSpentSeconds(elapsedSec, nowOverride: now);
+        } catch (_) {}
+      }
+    }
+    _foregroundStart = restartAfter ? now : null;
+  }
+
   @override
   void dispose() {
+    _timeFlushTimer?.cancel();
+    _flushElapsedTime(restartAfter: false);
     _pageController.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
@@ -141,21 +167,28 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      _foregroundStart ??= DateTime.now();
       Provider.of<StreakProvider>(context, listen: false).checkStreakStatus();
       _maybeRunSundayAutoOptimize();
-    } else if (state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
-      final provider = Provider.of<DeckProvider>(context, listen: false);
-      final settingsProvider = Provider.of<SettingsProvider>(context, listen: false);
-      final streakProvider = Provider.of<StreakProvider>(context, listen: false);
-      final storage = Provider.of<StorageService>(context, listen: false);
-      final activeCards = provider.getActiveCardsPool();
+    } else if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _flushElapsedTime(restartAfter: false);
+      if (state == AppLifecycleState.paused ||
+          state == AppLifecycleState.detached) {
+        final provider = Provider.of<DeckProvider>(context, listen: false);
+        final settingsProvider = Provider.of<SettingsProvider>(context, listen: false);
+        final streakProvider = Provider.of<StreakProvider>(context, listen: false);
+        final storage = Provider.of<StorageService>(context, listen: false);
+        final activeCards = provider.getActiveCardsPool();
 
-      storage.flushMirrorBackup();
-      NotificationService().scheduleOnAppPause(
-        allCards: activeCards,
-        desiredRetention: settingsProvider.desiredRetention,
-        streakProvider: streakProvider,
-      );
+        storage.flushMirrorBackup();
+        NotificationService().scheduleOnAppPause(
+          allCards: activeCards,
+          desiredRetention: settingsProvider.desiredRetention,
+          streakProvider: streakProvider,
+        );
+      }
     }
   }
 

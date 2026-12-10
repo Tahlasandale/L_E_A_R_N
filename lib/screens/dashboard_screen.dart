@@ -693,80 +693,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             Row(
                               mainAxisAlignment: MainAxisAlignment.spaceAround,
                               children: [
-                                Expanded(
-                                  child: Column(
-                                    children: [
-                                      Text(
-                                        '${deckProvider.totalCardsCount}',
-                                        style: const TextStyle(
-                                          fontSize: 28,
-                                          fontWeight: FontWeight.w900,
-                                          color: Catppuccin.sky,
-                                        ),
-                                      ),
-                                      const Text('Total cartes', style: TextStyle(color: Catppuccin.subtext, fontSize: 11)),
-                                    ],
-                                  ),
-                                ),
-                                Container(width: 2, height: 34, color: Catppuccin.surface0),
-                                Expanded(
-                                  child: Column(
-                                    children: [
-                                      Text(
-                                        '${deckProvider.selectedDueCardsCount}',
-                                        style: const TextStyle(
-                                          fontSize: 28,
-                                          fontWeight: FontWeight.w900,
-                                          color: Catppuccin.blue,
-                                        ),
-                                      ),
-                                      const Text('À réviser', style: TextStyle(color: Catppuccin.subtext, fontSize: 11)),
-                                    ],
-                                  ),
-                                ),
-                                Container(width: 2, height: 34, color: Catppuccin.surface0),
-                                Expanded(
-                                  child: InkWell(
-                                    onTap: () => _showStreakDialog(context, streakProvider),
-                                    borderRadius: BorderRadius.circular(12),
-                                    child: Column(
-                                      children: [
-                                        Row(
-                                          mainAxisAlignment: MainAxisAlignment.center,
-                                          children: [
-                                            Text(
-                                              streakProvider.currentStreak > 0 ? '🔥' : '❄️',
-                                              style: const TextStyle(fontSize: 19),
-                                            ),
-                                            const SizedBox(width: 3),
-                                            Text(
-                                              '${streakProvider.currentStreak}',
-                                              style: TextStyle(
-                                                fontSize: 28,
-                                                fontWeight: FontWeight.w900,
-                                                color: streakProvider.reviewedToday
-                                                    ? Catppuccin.green
-                                                    : streakProvider.isAtRisk
-                                                        ? Catppuccin.red
-                                                        : Catppuccin.peach,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                        Text(
-                                          'Série',
-                                          style: TextStyle(
-                                            color: streakProvider.reviewedToday
-                                                ? Catppuccin.green
-                                                : Catppuccin.subtext,
-                                            fontSize: 11,
-                                            fontWeight: streakProvider.reviewedToday ? FontWeight.bold : FontWeight.normal,
-                                          ),
-                                        ),
-                                      ],
+                                for (int i = 0; i < settingsProvider.dashboardStatCount; i++) ...[
+                                  if (i > 0)
+                                    Container(width: 2, height: 34, color: Catppuccin.surface0),
+                                  Expanded(
+                                    child: _buildDashboardStatSlot(
+                                      type: settingsProvider.dashboardStatSlots[i],
+                                      deckProvider: deckProvider,
+                                      streakProvider: streakProvider,
+                                      statsProvider: statsProvider,
+                                      settingsProvider: settingsProvider,
                                     ),
                                   ),
-                                ),
+                                ],
                               ],
                             ),
                             const SizedBox(height: 12),
@@ -900,6 +839,125 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     ],
                   ),
                 ),
+    );
+  }
+
+  Widget _buildDashboardStatSlot({
+    required DashboardStatType type,
+    required DeckProvider deckProvider,
+    required StreakProvider streakProvider,
+    required StatsProvider statsProvider,
+    required SettingsProvider settingsProvider,
+  }) {
+    if (type == DashboardStatType.streak) {
+      return InkWell(
+        onTap: () => _showStreakDialog(context, streakProvider),
+        borderRadius: BorderRadius.circular(12),
+        child: Column(
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  streakProvider.currentStreak > 0 ? '🔥' : '❄️',
+                  style: const TextStyle(fontSize: 19),
+                ),
+                const SizedBox(width: 3),
+                Text(
+                  '${streakProvider.currentStreak}',
+                  style: TextStyle(
+                    fontSize: 28,
+                    fontWeight: FontWeight.w900,
+                    color: streakProvider.reviewedToday
+                        ? Catppuccin.green
+                        : streakProvider.isAtRisk
+                            ? Catppuccin.red
+                            : Catppuccin.peach,
+                  ),
+                ),
+              ],
+            ),
+            Text(
+              'Série',
+              style: TextStyle(
+                color: streakProvider.reviewedToday
+                    ? Catppuccin.green
+                    : Catppuccin.subtext,
+                fontSize: 11,
+                fontWeight: streakProvider.reviewedToday
+                    ? FontWeight.bold
+                    : FontWeight.normal,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final (String value, String label, Color color) = switch (type) {
+      DashboardStatType.unseenCards => (
+          '${deckProvider.selectedUnseenCardsCount}',
+          'Jamais vues',
+          Catppuccin.sky,
+        ),
+      DashboardStatType.dueCards => (
+          '${deckProvider.selectedDueCardsCount}',
+          'À réviser',
+          Catppuccin.blue,
+        ),
+      DashboardStatType.totalCards => (
+          '${deckProvider.selectedTotalCardsCount}',
+          'Total cartes',
+          Catppuccin.lavender,
+        ),
+      DashboardStatType.knownCards => (
+          '${deckProvider.selectedKnownCardsCount}',
+          'Cartes sues',
+          Catppuccin.green,
+        ),
+      DashboardStatType.retentionRate => (
+          '${deckProvider.selectedCardBreakdown.retentionPercent}%',
+          'Retenu',
+          Catppuccin.green,
+        ),
+      DashboardStatType.todayReviewed => (
+          '${statsProvider.todayReviewedCount}',
+          'Rév. auj.',
+          Catppuccin.blue,
+        ),
+      DashboardStatType.todayTime => (
+          StatsProvider.formatDuration(statsProvider.todayStats.timeSpentSeconds),
+          'Temps auj.',
+          Catppuccin.mauve,
+        ),
+      DashboardStatType.bestQcmStreak => (
+          '×${max(statsProvider.allTimeBestQcmStreak, settingsProvider.bestQcmStreak)}',
+          'Série QCM',
+          Catppuccin.peach,
+        ),
+      DashboardStatType.streak => ('0', 'Série', Catppuccin.peach),
+    };
+
+    return Column(
+      children: [
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            value,
+            style: TextStyle(
+              fontSize: 28,
+              fontWeight: FontWeight.w900,
+              color: color,
+            ),
+          ),
+        ),
+        Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(color: Catppuccin.subtext, fontSize: 11),
+        ),
+      ],
     );
   }
 

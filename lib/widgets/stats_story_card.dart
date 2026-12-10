@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../models/daily_stats.dart';
+import '../providers/stats_provider.dart';
 import '../theme/catppuccin.dart';
 
 /// Carte dédiée au partage des statistiques au format Story mobile (9:16 = 360x640, capturée @3x -> 1080x1920 PNG).
@@ -12,6 +13,7 @@ class StatsStoryCard extends StatelessWidget {
   final int accuracyPercent;
   final int bestTimeAttackScore;
   final int bestQcmStreak;
+  final int todayTimeSeconds;
   final int totalReviewsAllTime;
   final bool bossCompletedToday;
   final List<DailyStatsEntry> heatmapEntries; // 98 jours = 14 semaines * 7
@@ -28,6 +30,7 @@ class StatsStoryCard extends StatelessWidget {
     required this.accuracyPercent,
     required this.bestTimeAttackScore,
     this.bestQcmStreak = 0,
+    this.todayTimeSeconds = 0,
     required this.totalReviewsAllTime,
     required this.bossCompletedToday,
     required this.heatmapEntries,
@@ -231,7 +234,9 @@ class StatsStoryCard extends StatelessWidget {
                 const SizedBox(width: 6),
                 Flexible(
                   child: Text(
-                    'Meilleure série QCM : ×$bestQcmStreak',
+                    todayTimeSeconds > 0
+                        ? 'Meilleure série QCM : ×$bestQcmStreak  •  ⏱️ ${StatsProvider.formatDuration(todayTimeSeconds)}'
+                        : 'Meilleure série QCM : ×$bestQcmStreak',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(

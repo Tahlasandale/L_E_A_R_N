@@ -1099,6 +1099,115 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 24),
 
+          // --- STATISTIQUES DE L'ACCUEIL (1..3 SLOTS CONFIGURABLES) ---
+          Consumer<SettingsProvider>(
+            builder: (context, settingsProvider, _) {
+              final count = settingsProvider.dashboardStatCount;
+              final slots = settingsProvider.dashboardStatSlots;
+
+              return Container(
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  color: Catppuccin.mantle,
+                  borderRadius: BorderRadius.circular(24),
+                  border: Border.all(color: Catppuccin.surface0, width: 2.5),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Row(
+                      children: [
+                        Text('🏠', style: TextStyle(fontSize: 24)),
+                        SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            'Statistiques de l\'Accueil',
+                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Catppuccin.text),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      'Choisis d\'afficher 1, 2 ou 3 statistiques sur ta carte Progression et personnalise chaque emplacement.',
+                      style: TextStyle(color: Catppuccin.subtext, fontSize: 13, height: 1.4),
+                    ),
+                    const SizedBox(height: 14),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        for (int n = 1; n <= 3; n++)
+                          _buildQuotaPresetChip(
+                            currentValue: count,
+                            targetValue: n,
+                            label: '$n ${n == 1 ? 'stat' : 'stats'}',
+                            accent: Catppuccin.sky,
+                            onTap: settingsProvider.setDashboardStatCount,
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    for (int i = 0; i < count; i++)
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 10),
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: Catppuccin.crust,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: Catppuccin.surface0),
+                        ),
+                        child: Row(
+                          children: [
+                            Text(
+                              'Slot ${i + 1}',
+                              style: const TextStyle(
+                                color: Catppuccin.subtext,
+                                fontWeight: FontWeight.w800,
+                                fontSize: 13,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: DropdownButtonHideUnderline(
+                                child: DropdownButton<DashboardStatType>(
+                                  isExpanded: true,
+                                  value: slots[i],
+                                  dropdownColor: Catppuccin.mantle,
+                                  style: const TextStyle(
+                                    color: Catppuccin.sky,
+                                    fontWeight: FontWeight.w900,
+                                    fontSize: 13,
+                                  ),
+                                  items: [
+                                    for (final type in DashboardStatType.values)
+                                      DropdownMenuItem<DashboardStatType>(
+                                        value: type,
+                                        child: Text(
+                                          '${type.emoji} ${type.label}',
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                  ],
+                                  onChanged: (next) {
+                                    if (next != null) {
+                                      HapticFeedback.selectionClick();
+                                      settingsProvider.setDashboardStatSlot(i, next);
+                                    }
+                                  },
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 24),
+
           // --- MODE COLLES (DURÉE BONNE RÉPONSE) ---
           Consumer<SettingsProvider>(
             builder: (context, settingsProvider, _) {
@@ -1485,12 +1594,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
                 SizedBox(height: 12),
                 Text(
-                  'Kawaii Flashcards v1.6.0\n'
-                  '• Série de bonnes réponses QCM (compteur en direct, record Stats & partage Story 9:16)\n'
-                  '• Quotas quotidiens, nouvelles cartes prioritaires & Boss Duel unifiés sur Révision, QCM et Time Attack\n'
-                  '• Heatmap d\'activité calibrée dynamiquement sur le seuil quotidien de streak\n'
-                  '• Mode Time Attack aligné sur le QCM (appui long, chrono en pause sur révélation & modales)\n'
-                  '• Auto-optimisation FSRS-4.5 (style Anki) + FSRS en jours & Migrations Zéro-Perte v5',
+                  'Kawaii Flashcards v1.7.0\n'
+                  '• Camembert d\'état global des cartes (Sues / Non sues / Jamais vues) & temps passé par jour (moyenne 7j)\n'
+                  '• Accueil personnalisable : 1 à 3 slots de stats au choix (défaut : Jamais vues, À réviser, Série)\n'
+                  '• Série de bonnes réponses QCM + Quotas & Boss Duel unifiés sur les 3 modes\n'
+                  '• Heatmap calibrée sur le seuil de streak & Time Attack aligné sur le QCM\n'
+                  '• Auto-optimisation FSRS-4.5 (style Anki) + Migrations Zéro-Perte v5',
                   style: TextStyle(color: Catppuccin.subtext, fontSize: 13, height: 1.5),
                 ),
               ],

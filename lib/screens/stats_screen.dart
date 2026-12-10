@@ -5,12 +5,15 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../models/daily_stats.dart';
+import '../providers/deck_provider.dart';
 import '../providers/settings_provider.dart';
 import '../providers/stats_provider.dart';
 import '../providers/streak_provider.dart';
 import '../services/file_saver/file_saver.dart';
 import '../theme/catppuccin.dart';
+import '../widgets/card_breakdown_pie_card.dart';
 import '../widgets/stats_story_card.dart';
+import '../widgets/weekly_time_chart_card.dart';
 
 class StatsScreen extends StatefulWidget {
   final DateTime? nowOverride;
@@ -52,9 +55,20 @@ class _StatsScreenState extends State<StatsScreen> {
     final statsProvider = Provider.of<StatsProvider>(context);
     final settingsProvider = Provider.of<SettingsProvider>(context);
     final streakProvider = Provider.of<StreakProvider>(context);
+    DeckProvider? deckProvider;
+    try {
+      deckProvider = Provider.of<DeckProvider>(context);
+    } catch (_) {}
 
     final refNow = widget.nowOverride ?? DateTime.now();
     final today = statsProvider.getStatsForDate(refNow);
+    final breakdown = deckProvider?.getActiveCardBreakdown(refNow) ??
+        const CardBreakdownStats(
+          totalCards: 0,
+          unseenCards: 0,
+          knownCards: 0,
+          toReviewCards: 0,
+        );
     final newLimit = settingsProvider.dailyNewCardsLimit;
     final revLimit = settingsProvider.dailyReviewCardsLimit;
 
@@ -276,7 +290,7 @@ class _StatsScreenState extends State<StatsScreen> {
                 child: _buildBentoCard(
                   emoji: '🏆',
                   title: 'Boss vaincus',
-                  accent: Catppuccin.yellow,
+                  accent: Catppuccin.lavender,
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -285,12 +299,12 @@ class _StatsScreenState extends State<StatsScreen> {
                         style: const TextStyle(
                           fontSize: 28,
                           fontWeight: FontWeight.w900,
-                          color: Catppuccin.yellow,
+                          color: Catppuccin.lavender,
                         ),
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        '${statsProvider.totalReviewsAllTime} rév. cumulées',
+                        today.bossCompleted ? 'Auj. : Vaincu 🏆' : 'Auj. : En attente',
                         style: const TextStyle(
                           color: Catppuccin.subtext,
                           fontSize: 11.5,
@@ -302,6 +316,21 @@ class _StatsScreenState extends State<StatsScreen> {
                 ),
               ),
             ],
+          ),
+
+          const SizedBox(height: 20),
+
+          // --- CAMEMBERT RÉPARTITION GLOBALE DES CARTES ---
+          CardBreakdownPieCard(stats: breakdown),
+
+          const SizedBox(height: 20),
+
+          // --- DIAGRAMME TEMPS PASSÉ (7 DERNIERS JOURS) ---
+          WeeklyTimeChartCard(
+            entries: statsProvider.getLastNDaysEntries(7, nowOverride: refNow),
+            averageSeconds: statsProvider.last7DaysAverageTimeSeconds(refNow),
+            totalSeconds: statsProvider.last7DaysTotalTimeSeconds(refNow),
+            todaySeconds: today.timeSpentSeconds,
           ),
 
           const SizedBox(height: 20),
@@ -741,6 +770,7 @@ class _StatsScreenState extends State<StatsScreen> {
                 accuracyPercent: accuracyPercent,
                 bestTimeAttackScore: bestTimeAttackScore,
                 bestQcmStreak: bestQcmStreak,
+                todayTimeSeconds: today.timeSpentSeconds,
                 totalReviewsAllTime: statsProvider.totalReviewsAllTime,
                 bossCompletedToday: today.bossCompleted,
                 heatmapEntries: heatmapEntries,

@@ -859,5 +859,46 @@ void main() {
       await settingsReloaded.init();
       expect(settingsReloaded.bestQcmStreak, 12);
     });
+
+    test('v1.7.0 : timeSpentSeconds, moyenne 7j, DashboardStatSlots & zéro-perte', () async {
+      final stats = StatsProvider(customDirectoryPath: tempDir.path);
+      final refDay = DateTime(2026, 12, 10, 12, 0);
+
+      // 3 jours actifs dans la semaine (600s + 300s + 500s = 1400s -> moyenne 7j = 200s)
+      await stats.addTimeSpentSeconds(600, nowOverride: refDay.subtract(const Duration(days: 2)));
+      await stats.addTimeSpentSeconds(300, nowOverride: refDay.subtract(const Duration(days: 1)));
+      await stats.addTimeSpentSeconds(500, nowOverride: refDay);
+
+      expect(stats.last7DaysTotalTimeSeconds(refDay), 1400);
+      expect(stats.last7DaysAverageTimeSeconds(refDay), 200);
+      expect(stats.getLastNDaysEntries(7, nowOverride: refDay).length, 7);
+      expect(StatsProvider.formatDuration(45), '45s');
+      expect(StatsProvider.formatDuration(600), '10m');
+      expect(StatsProvider.formatDuration(3900), '1h05');
+
+      final reloadedStats = StatsProvider(customDirectoryPath: tempDir.path);
+      await reloadedStats.init();
+      expect(reloadedStats.getStatsForDate(refDay).timeSpentSeconds, 500);
+      expect(reloadedStats.last7DaysAverageTimeSeconds(refDay), 200);
+
+      // SettingsProvider : défauts 3 slots (Jamais vues, À réviser, Série) puis personnalisation
+      final settings = SettingsProvider(customDirectoryPath: tempDir.path);
+      expect(settings.dashboardStatCount, 3);
+      expect(settings.dashboardStatSlots, [
+        DashboardStatType.unseenCards,
+        DashboardStatType.dueCards,
+        DashboardStatType.streak,
+      ]);
+
+      await settings.setDashboardStatCount(2);
+      await settings.setDashboardStatSlot(0, DashboardStatType.todayTime);
+      await settings.setDashboardStatSlot(1, DashboardStatType.retentionRate);
+
+      final reloadedSettings = SettingsProvider(customDirectoryPath: tempDir.path);
+      await reloadedSettings.init();
+      expect(reloadedSettings.dashboardStatCount, 2);
+      expect(reloadedSettings.dashboardStatSlots[0], DashboardStatType.todayTime);
+      expect(reloadedSettings.dashboardStatSlots[1], DashboardStatType.retentionRate);
+    });
   });
 }

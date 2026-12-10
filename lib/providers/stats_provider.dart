@@ -186,6 +186,51 @@ class StatsProvider with ChangeNotifier {
     return isNewRecord;
   }
 
+  /// Ajoute du temps actif (en secondes) sur la journée en cours (ou `nowOverride`).
+  Future<void> addTimeSpentSeconds(int seconds, {DateTime? nowOverride}) async {
+    if (seconds <= 0) return;
+    final now = nowOverride ?? DateTime.now();
+    final entry = _ensureEntry(now);
+    entry.timeSpentSeconds += seconds;
+    notifyListeners();
+    await _save();
+  }
+
+  /// Entrées calendaires des `days` derniers jours (du plus ancien au plus récent, inclus aujourd'hui).
+  List<DailyStatsEntry> getLastNDaysEntries(int days, {DateTime? nowOverride}) {
+    if (days <= 0) return const [];
+    final now = nowOverride ?? DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final List<DailyStatsEntry> result = [];
+    for (int i = days - 1; i >= 0; i--) {
+      final d = DateTime(today.year, today.month, today.day - i);
+      result.add(getStatsForDate(d));
+    }
+    return result;
+  }
+
+  /// Total des secondes passées dans l'application sur les 7 derniers jours.
+  int last7DaysTotalTimeSeconds([DateTime? nowOverride]) {
+    return getLastNDaysEntries(7, nowOverride: nowOverride)
+        .fold(0, (sum, e) => sum + e.timeSpentSeconds);
+  }
+
+  /// Temps moyen quotidien (en secondes) sur les 7 derniers jours.
+  int last7DaysAverageTimeSeconds([DateTime? nowOverride]) {
+    return (last7DaysTotalTimeSeconds(nowOverride) / 7).round();
+  }
+
+  /// Formate une durée en secondes de manière compacte (`45s`, `12m`, `1h05`).
+  static String formatDuration(int seconds) {
+    final s = seconds < 0 ? 0 : seconds;
+    if (s < 60) return '${s}s';
+    final totalMin = s ~/ 60;
+    if (totalMin < 60) return '${totalMin}m';
+    final hours = totalMin ~/ 60;
+    final remMin = totalMin % 60;
+    return '${hours}h${remMin.toString().padLeft(2, '0')}';
+  }
+
   Map<String, dynamic> toJson() {
     final entriesMap = <String, dynamic>{};
     for (final e in _entries.entries) {

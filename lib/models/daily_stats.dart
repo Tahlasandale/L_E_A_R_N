@@ -12,6 +12,7 @@ class DailyStatsEntry {
   bool bossCompleted;
   int bestTimeAttackScore;
   int bestQcmStreak;
+  int timeSpentSeconds;
 
   DailyStatsEntry({
     required this.dateKey,
@@ -24,6 +25,7 @@ class DailyStatsEntry {
     this.bossCompleted = false,
     this.bestTimeAttackScore = 0,
     this.bestQcmStreak = 0,
+    this.timeSpentSeconds = 0,
   });
 
   static String formatDateKey(DateTime dt) {
@@ -80,6 +82,7 @@ class DailyStatsEntry {
       bossCompleted: bossCompleted,
       bestTimeAttackScore: bestTimeAttackScore,
       bestQcmStreak: bestQcmStreak,
+      timeSpentSeconds: timeSpentSeconds,
     );
   }
 
@@ -95,6 +98,7 @@ class DailyStatsEntry {
       bossCompleted: bossCompleted || other.bossCompleted,
       bestTimeAttackScore: max(bestTimeAttackScore, other.bestTimeAttackScore),
       bestQcmStreak: max(bestQcmStreak, other.bestQcmStreak),
+      timeSpentSeconds: max(timeSpentSeconds, other.timeSpentSeconds),
     );
   }
 
@@ -110,6 +114,7 @@ class DailyStatsEntry {
       'bossCompleted': bossCompleted,
       'bestTimeAttackScore': bestTimeAttackScore,
       'bestQcmStreak': bestQcmStreak,
+      'timeSpentSeconds': timeSpentSeconds,
     };
   }
 
@@ -125,6 +130,7 @@ class DailyStatsEntry {
       bossCompleted: json['bossCompleted'] as bool? ?? false,
       bestTimeAttackScore: (json['bestTimeAttackScore'] as num?)?.toInt() ?? 0,
       bestQcmStreak: (json['bestQcmStreak'] as num?)?.toInt() ?? 0,
+      timeSpentSeconds: (json['timeSpentSeconds'] as num?)?.toInt() ?? 0,
     );
   }
 }

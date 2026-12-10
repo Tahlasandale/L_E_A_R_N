@@ -412,4 +412,68 @@ class DeckProvider with ChangeNotifier {
     }
     return cards;
   }
+
+  CardBreakdownStats _computeBreakdown(Iterable<Flashcard> cards, DateTime now) {
+    int total = 0;
+    int unseen = 0;
+    int known = 0;
+    int toReview = 0;
+
+    for (final c in cards) {
+      total++;
+      if (c.reps == 0) {
+        unseen++;
+      } else if (c.dueDate.isAfter(now)) {
+        known++;
+      } else {
+        toReview++;
+      }
+    }
+
+    return CardBreakdownStats(
+      totalCards: total,
+      unseenCards: unseen,
+      knownCards: known,
+      toReviewCards: toReview,
+    );
+  }
+
+  /// Répartition globale des cartes sur tous les paquets actifs (Sues / À revoir / Jamais vues).
+  CardBreakdownStats getActiveCardBreakdown([DateTime? nowOverride]) {
+    final now = nowOverride ?? DateTime.now();
+    return _computeBreakdown(getActiveCardsPool(), now);
+  }
+
+  CardBreakdownStats get activeCardBreakdown => getActiveCardBreakdown();
+
+  /// Répartition des cartes sur les paquets actuellement sélectionnés.
+  CardBreakdownStats getSelectedCardBreakdown([DateTime? nowOverride]) {
+    final now = nowOverride ?? DateTime.now();
+    return _computeBreakdown(getAllCardsForSelected(), now);
+  }
+
+  CardBreakdownStats get selectedCardBreakdown => getSelectedCardBreakdown();
+
+  int get selectedTotalCardsCount => selectedCardBreakdown.totalCards;
+  int get selectedUnseenCardsCount => selectedCardBreakdown.unseenCards;
+  int get selectedKnownCardsCount => selectedCardBreakdown.knownCards;
+}
+
+class CardBreakdownStats {
+  final int totalCards;
+  final int unseenCards;
+  final int knownCards;
+  final int toReviewCards;
+
+  const CardBreakdownStats({
+    required this.totalCards,
+    required this.unseenCards,
+    required this.knownCards,
+    required this.toReviewCards,
+  });
+
+  int get seenCards => knownCards + toReviewCards;
+  int get totalDueCards => unseenCards + toReviewCards;
+  int get retentionPercent =>
+      seenCards == 0 ? 0 : ((knownCards / seenCards) * 100).round();
 }

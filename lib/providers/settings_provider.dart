@@ -8,6 +8,65 @@ import '../models/swipe_mapping.dart';
 import '../services/fsrs_optimizer_service.dart';
 import '../services/fsrs_service.dart';
 
+enum DashboardStatType {
+  unseenCards,
+  dueCards,
+  streak,
+  totalCards,
+  knownCards,
+  retentionRate,
+  todayReviewed,
+  todayTime,
+  bestQcmStreak,
+}
+
+extension DashboardStatTypeX on DashboardStatType {
+  String get storageName => name;
+
+  String get emoji => switch (this) {
+        DashboardStatType.unseenCards => '🆕',
+        DashboardStatType.dueCards => '🎯',
+        DashboardStatType.streak => '🔥',
+        DashboardStatType.totalCards => '📚',
+        DashboardStatType.knownCards => '✅',
+        DashboardStatType.retentionRate => '✨',
+        DashboardStatType.todayReviewed => '📝',
+        DashboardStatType.todayTime => '⏱️',
+        DashboardStatType.bestQcmStreak => '🏅',
+      };
+
+  String get label => switch (this) {
+        DashboardStatType.unseenCards => 'Jamais vues',
+        DashboardStatType.dueCards => 'À réviser',
+        DashboardStatType.streak => 'Série (jours)',
+        DashboardStatType.totalCards => 'Total cartes',
+        DashboardStatType.knownCards => 'Cartes sues',
+        DashboardStatType.retentionRate => '% Retenu',
+        DashboardStatType.todayReviewed => 'Révisions auj.',
+        DashboardStatType.todayTime => 'Temps auj.',
+        DashboardStatType.bestQcmStreak => 'Record QCM',
+      };
+
+  String get shortLabel => switch (this) {
+        DashboardStatType.unseenCards => 'Jamais vues',
+        DashboardStatType.dueCards => 'À réviser',
+        DashboardStatType.streak => 'Série',
+        DashboardStatType.totalCards => 'Total cartes',
+        DashboardStatType.knownCards => 'Sues',
+        DashboardStatType.retentionRate => 'Retenu',
+        DashboardStatType.todayReviewed => 'Auj.',
+        DashboardStatType.todayTime => 'Temps auj.',
+        DashboardStatType.bestQcmStreak => 'Série QCM',
+      };
+
+  static DashboardStatType fromStorageName(String? raw) {
+    for (final t in DashboardStatType.values) {
+      if (t.name == raw) return t;
+    }
+    return DashboardStatType.unseenCards;
+  }
+}
+
 class SettingsProvider with ChangeNotifier {
   final String? customDirectoryPath;
   final bool enablePersistence;
@@ -34,6 +93,12 @@ class SettingsProvider with ChangeNotifier {
   int _timeAttackBonusSeconds = 10; // Bonus par bonne réponse Time Attack (0..30s)
   int _minCardsForStreak = 1; // Cartes minimales vues/jour pour valider la streak (1..50)
   int _dailyMinNewCards = 0; // Minimum de nouvelles cartes prioritaires/jour (0..100)
+  int _dashboardStatCount = 3; // Nombre de stats affichées sur l'Accueil (1..3)
+  List<DashboardStatType> _dashboardStatSlots = [
+    DashboardStatType.unseenCards,
+    DashboardStatType.dueCards,
+    DashboardStatType.streak,
+  ];
 
   double get desiredRetention => _desiredRetention;
   int get desiredRetentionPercent => (_desiredRetention * 100).round();
@@ -61,6 +126,9 @@ class SettingsProvider with ChangeNotifier {
   int get timeAttackBonusSeconds => _timeAttackBonusSeconds;
   int get minCardsForStreak => _minCardsForStreak;
   int get dailyMinNewCards => _dailyMinNewCards;
+  int get dashboardStatCount => _dashboardStatCount;
+  List<DashboardStatType> get dashboardStatSlots =>
+      List<DashboardStatType>.unmodifiable(_dashboardStatSlots);
 
   String formatTimeAttackInitialLabel() {
     final s = _timeAttackInitialSeconds;
@@ -118,6 +186,9 @@ class SettingsProvider with ChangeNotifier {
       'timeAttackBonusSeconds': _timeAttackBonusSeconds,
       'minCardsForStreak': _minCardsForStreak,
       'dailyMinNewCards': _dailyMinNewCards,
+      'dashboardStatCount': _dashboardStatCount,
+      'dashboardStatSlots':
+          _dashboardStatSlots.map((s) => s.storageName).toList(),
       if (_lastAutoOptimizeSundayKey != null)
         'lastAutoOptimizeSundayKey': _lastAutoOptimizeSundayKey,
       if (_lastOptimizationReport != null)
@@ -206,6 +277,22 @@ class SettingsProvider with ChangeNotifier {
         data['dailyMinNewCards'] is num) {
       _dailyMinNewCards =
           (data['dailyMinNewCards'] as num).toInt().clamp(0, 100);
+    }
+    if (data.containsKey('dashboardStatCount') &&
+        data['dashboardStatCount'] is num) {
+      _dashboardStatCount =
+          (data['dashboardStatCount'] as num).toInt().clamp(1, 3);
+    }
+    if (data.containsKey('dashboardStatSlots') &&
+        data['dashboardStatSlots'] is List) {
+      final raw = data['dashboardStatSlots'] as List;
+      if (raw.length >= 3) {
+        _dashboardStatSlots = [
+          DashboardStatTypeX.fromStorageName(raw[0]?.toString()),
+          DashboardStatTypeX.fromStorageName(raw[1]?.toString()),
+          DashboardStatTypeX.fromStorageName(raw[2]?.toString()),
+        ];
+      }
     }
 
     notifyListeners();
@@ -297,6 +384,22 @@ class SettingsProvider with ChangeNotifier {
   Future<void> updateBestQcmStreak(int streak) async {
     if (streak <= _bestQcmStreak) return;
     _bestQcmStreak = streak;
+    notifyListeners();
+    await _saveSettings();
+  }
+
+  /// Met à jour le nombre de stats affichées sur la page d'accueil (1..3)
+  Future<void> setDashboardStatCount(int count) async {
+    _dashboardStatCount = count.clamp(1, 3);
+    notifyListeners();
+    await _saveSettings();
+  }
+
+  /// Met à jour la statistique affichée dans un des 3 slots de la page d'accueil
+  Future<void> setDashboardStatSlot(int index, DashboardStatType type) async {
+    if (index < 0 || index >= 3) return;
+    _dashboardStatSlots = List<DashboardStatType>.from(_dashboardStatSlots)
+      ..[index] = type;
     notifyListeners();
     await _saveSettings();
   }

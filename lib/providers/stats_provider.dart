@@ -18,9 +18,11 @@ class StatsProvider with ChangeNotifier {
 
   final Map<String, DailyStatsEntry> _entries = {};
   int _allTimeBestTimeAttackScore = 0;
+  int _allTimeBestQcmStreak = 0;
 
   Map<String, DailyStatsEntry> get entries => Map.unmodifiable(_entries);
   int get allTimeBestTimeAttackScore => _allTimeBestTimeAttackScore;
+  int get allTimeBestQcmStreak => _allTimeBestQcmStreak;
 
   Future<String?> _resolveDirPath() async {
     if (!enablePersistence) return null;
@@ -162,6 +164,28 @@ class StatsProvider with ChangeNotifier {
     return isNewRecord;
   }
 
+  /// Enregistre une série de bonnes réponses en mode QCM ; retourne `true` si record personnel battu.
+  Future<bool> recordQcmStreak(int streak, {DateTime? nowOverride}) async {
+    if (streak <= 0) return false;
+    final now = nowOverride ?? DateTime.now();
+    final entry = _ensureEntry(now);
+    bool changed = false;
+    if (streak > entry.bestQcmStreak) {
+      entry.bestQcmStreak = streak;
+      changed = true;
+    }
+    final isNewRecord = streak > _allTimeBestQcmStreak;
+    if (isNewRecord) {
+      _allTimeBestQcmStreak = streak;
+      changed = true;
+    }
+    if (changed) {
+      notifyListeners();
+      await _save();
+    }
+    return isNewRecord;
+  }
+
   Map<String, dynamic> toJson() {
     final entriesMap = <String, dynamic>{};
     for (final e in _entries.entries) {
@@ -169,6 +193,7 @@ class StatsProvider with ChangeNotifier {
     }
     return {
       'allTimeBestTimeAttackScore': _allTimeBestTimeAttackScore,
+      'allTimeBestQcmStreak': _allTimeBestQcmStreak,
       'entries': entriesMap,
     };
   }
@@ -179,15 +204,21 @@ class StatsProvider with ChangeNotifier {
     bool save = true,
     bool notify = true,
   }) async {
-    final importedBest = (data['allTimeBestTimeAttackScore'] as num?)?.toInt() ?? 0;
-    _allTimeBestTimeAttackScore = max(_allTimeBestTimeAttackScore, importedBest);
+    final importedBestTA = (data['allTimeBestTimeAttackScore'] as num?)?.toInt() ?? 0;
+    _allTimeBestTimeAttackScore = max(_allTimeBestTimeAttackScore, importedBestTA);
+    final importedBestQcm = (data['allTimeBestQcmStreak'] as num?)?.toInt() ?? 0;
+    _allTimeBestQcmStreak = max(_allTimeBestQcmStreak, importedBestQcm);
 
     // Support format {'entries': {...}} OU map plate {'2026-11-30': {...}}
     final dynamic rawEntries = data.containsKey('entries') ? data['entries'] : data;
     if (rawEntries is Map) {
       for (final kv in rawEntries.entries) {
         final key = kv.key.toString();
-        if (key == 'allTimeBestTimeAttackScore' || kv.value is! Map) continue;
+        if (key == 'allTimeBestTimeAttackScore' ||
+            key == 'allTimeBestQcmStreak' ||
+            kv.value is! Map) {
+          continue;
+        }
         final mapVal = Map<String, dynamic>.from(kv.value as Map);
         final incoming = DailyStatsEntry.fromJson(mapVal, fallbackKey: key);
         if (_entries.containsKey(key)) {
@@ -198,6 +229,10 @@ class StatsProvider with ChangeNotifier {
         _allTimeBestTimeAttackScore = max(
           _allTimeBestTimeAttackScore,
           incoming.bestTimeAttackScore,
+        );
+        _allTimeBestQcmStreak = max(
+          _allTimeBestQcmStreak,
+          incoming.bestQcmStreak,
         );
       }
     }

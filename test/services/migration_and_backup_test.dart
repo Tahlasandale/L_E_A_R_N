@@ -803,6 +803,7 @@ void main() {
       expect(reloaded.timeAttackBonusSeconds, 5);
       expect(reloaded.minCardsForStreak, 10);
       expect(reloaded.dailyMinNewCards, 4);
+      expect(reloaded.bestQcmStreak, 0);
 
       final storage = makeStorage();
       storage.configureDirectoryForTest(tempDir.path);
@@ -816,6 +817,47 @@ void main() {
       expect(cards.first.stability, closeTo(8.5, 0.01));
       expect(cards.first.interval, 8.0);
       await storage.flushMirrorBackup();
+    });
+
+    test('v1.6.0 : DailyStatsEntry.intensityLevelForThreshold, bestQcmStreak & compatibilité', () async {
+      // Seuils dynamiques pour T = 10 -> 10 (100%), 15 (150%), 20 (200%), 30 (300%)
+      expect(DailyStatsEntry(dateKey: '2026-12-10', reviewedCount: 0).intensityLevelForThreshold(10), 0);
+      expect(DailyStatsEntry(dateKey: '2026-12-10', reviewedCount: 1).intensityLevelForThreshold(10), -1);
+      expect(DailyStatsEntry(dateKey: '2026-12-10', reviewedCount: 9).intensityLevelForThreshold(10), -1);
+      expect(DailyStatsEntry(dateKey: '2026-12-10', reviewedCount: 10).intensityLevelForThreshold(10), 1);
+      expect(DailyStatsEntry(dateKey: '2026-12-10', reviewedCount: 14).intensityLevelForThreshold(10), 1);
+      expect(DailyStatsEntry(dateKey: '2026-12-10', reviewedCount: 15).intensityLevelForThreshold(10), 2);
+      expect(DailyStatsEntry(dateKey: '2026-12-10', reviewedCount: 20).intensityLevelForThreshold(10), 3);
+      expect(DailyStatsEntry(dateKey: '2026-12-10', reviewedCount: 30).intensityLevelForThreshold(10), 4);
+
+      // T = 1 : jamais de -1, paliers strictement croissants (1, 2, 3, 4)
+      expect(DailyStatsEntry(dateKey: '2026-12-10', reviewedCount: 1).intensityLevelForThreshold(1), 1);
+      expect(DailyStatsEntry(dateKey: '2026-12-10', reviewedCount: 2).intensityLevelForThreshold(1), 2);
+      expect(DailyStatsEntry(dateKey: '2026-12-10', reviewedCount: 3).intensityLevelForThreshold(1), 3);
+      expect(DailyStatsEntry(dateKey: '2026-12-10', reviewedCount: 4).intensityLevelForThreshold(1), 4);
+
+      // StatsProvider + SettingsProvider bestQcmStreak persistance et fusion
+      final stats = StatsProvider(customDirectoryPath: tempDir.path);
+      final day1 = DateTime(2026, 12, 9);
+      final day2 = DateTime(2026, 12, 10);
+      expect(await stats.recordQcmStreak(7, nowOverride: day1), isTrue);
+      expect(await stats.recordQcmStreak(5, nowOverride: day1), isFalse);
+      expect(await stats.recordQcmStreak(12, nowOverride: day2), isTrue);
+      expect(stats.allTimeBestQcmStreak, 12);
+      expect(stats.getStatsForDate(day1).bestQcmStreak, 7);
+      expect(stats.getStatsForDate(day2).bestQcmStreak, 12);
+
+      final statsReloaded = StatsProvider(customDirectoryPath: tempDir.path);
+      await statsReloaded.init();
+      expect(statsReloaded.allTimeBestQcmStreak, 12);
+      expect(statsReloaded.getStatsForDate(day2).bestQcmStreak, 12);
+
+      final settings = SettingsProvider(customDirectoryPath: tempDir.path);
+      await settings.updateBestQcmStreak(12);
+      await settings.updateBestQcmStreak(8); // ne doit jamais régresser
+      final settingsReloaded = SettingsProvider(customDirectoryPath: tempDir.path);
+      await settingsReloaded.init();
+      expect(settingsReloaded.bestQcmStreak, 12);
     });
   });
 }

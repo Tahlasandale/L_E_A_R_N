@@ -22,6 +22,7 @@ class SettingsProvider with ChangeNotifier {
   int _dailyNewCardsLimit = 20; // Limite par défaut : 20 nouvelles cartes / jour (0 = illimité)
   int _dailyReviewCardsLimit = 50; // Limite par défaut : 50 révisions / jour (0 = illimité)
   int _bestTimeAttackScore = 0;
+  int _bestQcmStreak = 0;
   CardDirectionMode _cardDirectionMode = CardDirectionMode.normal;
   int _maxIntervalDays = 365; // Plafond d'intervalle FSRS en jours (30..3650)
   SwipeMapping _swipeMapping = SwipeMapping.defaults;
@@ -40,6 +41,7 @@ class SettingsProvider with ChangeNotifier {
   int get dailyNewCardsLimit => _dailyNewCardsLimit;
   int get dailyReviewCardsLimit => _dailyReviewCardsLimit;
   int get bestTimeAttackScore => _bestTimeAttackScore;
+  int get bestQcmStreak => _bestQcmStreak;
   CardDirectionMode get cardDirectionMode => _cardDirectionMode;
   int get maxIntervalDays => _maxIntervalDays;
   SwipeMapping get swipeMapping => _swipeMapping;
@@ -106,6 +108,7 @@ class SettingsProvider with ChangeNotifier {
       'dailyNewCardsLimit': _dailyNewCardsLimit,
       'dailyReviewCardsLimit': _dailyReviewCardsLimit,
       'bestTimeAttackScore': _bestTimeAttackScore,
+      'bestQcmStreak': _bestQcmStreak,
       'cardDirectionMode': _cardDirectionMode.storageName,
       'maxIntervalDays': _maxIntervalDays,
       'swipeMapping': _swipeMapping.toJson(),
@@ -148,6 +151,12 @@ class SettingsProvider with ChangeNotifier {
       final val = (data['bestTimeAttackScore'] as num).toInt();
       if (val > _bestTimeAttackScore) {
         _bestTimeAttackScore = val;
+      }
+    }
+    if (data.containsKey('bestQcmStreak') && data['bestQcmStreak'] is num) {
+      final val = (data['bestQcmStreak'] as num).toInt();
+      if (val > _bestQcmStreak) {
+        _bestQcmStreak = val;
       }
     }
     if (data.containsKey('cardDirectionMode') && data['cardDirectionMode'] is String) {
@@ -280,6 +289,14 @@ class SettingsProvider with ChangeNotifier {
   Future<void> updateBestTimeAttackScore(int score) async {
     if (score <= _bestTimeAttackScore) return;
     _bestTimeAttackScore = score;
+    notifyListeners();
+    await _saveSettings();
+  }
+
+  /// Met à jour le record de série en mode QCM s'il est battu
+  Future<void> updateBestQcmStreak(int streak) async {
+    if (streak <= _bestQcmStreak) return;
+    _bestQcmStreak = streak;
     notifyListeners();
     await _saveSettings();
   }

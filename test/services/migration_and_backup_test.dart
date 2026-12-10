@@ -899,6 +899,19 @@ void main() {
       expect(reloadedSettings.dashboardStatCount, 2);
       expect(reloadedSettings.dashboardStatSlots[0], DashboardStatType.todayTime);
       expect(reloadedSettings.dashboardStatSlots[1], DashboardStatType.retentionRate);
+      expect(reloadedSettings.screenOrientationMode, ScreenOrientationMode.auto);
+      expect(reloadedSettings.isOrientationLocked, isFalse);
+
+      // Verrouillage orientation persisté
+      await reloadedSettings.setScreenOrientationMode(ScreenOrientationMode.landscapeLeft);
+      final reloadedOrientation = SettingsProvider(customDirectoryPath: tempDir.path);
+      await reloadedOrientation.init();
+      expect(reloadedOrientation.screenOrientationMode, ScreenOrientationMode.landscapeLeft);
+      expect(reloadedOrientation.isOrientationLocked, isTrue);
+      expect(
+        reloadedOrientation.screenOrientationMode.deviceOrientations.length,
+        1,
+      );
     });
   });
 }

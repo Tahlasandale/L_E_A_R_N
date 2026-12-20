@@ -100,6 +100,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.tap(find.text('Interface & Affichage'));
+      await tester.pumpAndSettle();
+
       await tester.scrollUntilVisible(
         find.text('Orientation de l\'écran'),
         300,

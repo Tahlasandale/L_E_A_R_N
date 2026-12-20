@@ -92,6 +92,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      await tester.tap(find.text('Interface & Affichage'));
+      await tester.pumpAndSettle();
+
       await tester.scrollUntilVisible(
         find.text('Statistiques de l\'Accueil'),
         300,
@@ -144,7 +147,9 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('État global des cartes'), findsOneWidget);
-      expect(find.text('50%'), findsOneWidget);
+      expect(find.text('25%'), findsOneWidget);
+      expect(find.text('maîtrisées'), findsOneWidget);
+      expect(find.textContaining('50% retenues'), findsOneWidget);
       expect(find.text('3 à réviser'), findsOneWidget);
       expect(find.text('Sues (retenues)'), findsOneWidget);
       expect(find.text('Non sues (à revoir)'), findsOneWidget);

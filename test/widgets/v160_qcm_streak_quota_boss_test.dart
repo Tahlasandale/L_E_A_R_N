@@ -218,6 +218,11 @@ void main() {
 
       expect(find.text('Série QCM'), findsOneWidget);
       expect(find.text('×14'), findsOneWidget);
+      await tester.scrollUntilVisible(
+        find.text('Seuil : 10/j'),
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('Seuil : 10/j'), findsOneWidget);
 
       final heatmap = List<DailyStatsEntry>.generate(

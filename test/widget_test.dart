@@ -179,7 +179,7 @@ void main() {
     // Swipe vers la gauche -> affiche Réglages
     await tester.flingFrom(const Offset(600, 120), const Offset(-450, 0), 1000);
     await tester.pumpAndSettle();
-    expect(find.text('Taux de Rétention FSRS'), findsOneWidget);
+    expect(find.text('Algorithme FSRS'), findsOneWidget);
 
     // Swipe vers la droite -> revient à Stats
     await tester.flingFrom(const Offset(200, 120), const Offset(450, 0), 1000);
@@ -210,8 +210,11 @@ void main() {
       ),
     );
 
+    await tester.tap(find.text('Algorithme FSRS'));
+    await tester.pumpAndSettle();
+
     expect(find.text('Taux de Rétention FSRS'), findsOneWidget);
-    expect(find.text('90%'), findsOneWidget); // Badge
+    expect(find.text('90%'), findsWidgets); // Badge header + carte
     expect(find.text('90% 🎯'), findsOneWidget); // Preset chip
 
     // Tap sur le preset 95%
@@ -219,6 +222,6 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(settingsProvider.desiredRetention, 0.95);
-    expect(find.text('95%'), findsOneWidget); // Badge mis à jour
+    expect(find.text('95%'), findsWidgets); // Badge mis à jour
   });
 }

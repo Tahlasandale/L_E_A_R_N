@@ -78,6 +78,9 @@ void main() {
       await tester.pumpWidget(_buildSettingsTestApp(storage: storage, settings: settings));
       await tester.pumpAndSettle();
 
+      await tester.tap(find.text('Algorithme FSRS'));
+      await tester.pumpAndSettle();
+
       await tester.scrollUntilVisible(
         find.text('Auto-Optimisation FSRS (Anki)'),
         250,
@@ -121,6 +124,9 @@ void main() {
       final settings = SettingsProvider(enablePersistence: false);
 
       await tester.pumpWidget(_buildSettingsTestApp(storage: storage, settings: settings));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Algorithme FSRS'));
       await tester.pumpAndSettle();
 
       await tester.scrollUntilVisible(

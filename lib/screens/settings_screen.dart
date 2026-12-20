@@ -14,6 +14,7 @@ import '../services/notification_service.dart';
 import '../services/storage_service.dart';
 import '../theme/catppuccin.dart';
 import '../widgets/kawaii_button.dart';
+import '../widgets/settings_section_card.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -24,6 +25,18 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   bool _isOptimizing = false;
+  final Set<String> _expandedSections = {};
+
+  void _toggleSection(String key) {
+    HapticFeedback.selectionClick();
+    setState(() {
+      if (_expandedSections.contains(key)) {
+        _expandedSections.remove(key);
+      } else {
+        _expandedSections.add(key);
+      }
+    });
+  }
 
   Widget _buildPresetChip(BuildContext context, SettingsProvider settings, double value, String label) {
     final isSelected = (settings.desiredRetention - value).abs() < 0.01;
@@ -352,62 +365,82 @@ class _SettingsScreenState extends State<SettingsScreen> {
           style: TextStyle(fontWeight: FontWeight.w900, color: Catppuccin.sky),
         ),
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(20.0),
-        children: [
-          // --- TAUX DE RÉTENTION FSRS ---
-          Consumer<SettingsProvider>(
-            builder: (context, settingsProvider, _) {
-              final percent = settingsProvider.desiredRetentionPercent;
+      body: Consumer<SettingsProvider>(
+        builder: (context, settings, _) {
+          final retentionPct = settings.desiredRetentionPercent;
+          final autoOptLabel = settings.autoOptimizeFsrs ? 'Auto dim.' : 'Manuel';
+          final qcmSec = settings.qcmGoodAnswerDuration.toStringAsFixed(1);
+          final taLabel =
+              '${settings.formatTimeAttackInitialLabel()} • +${settings.timeAttackBonusSeconds}s';
+          final orientLabel = settings.screenOrientationMode.label;
 
-              String advice;
-              if (percent >= 95) {
-                advice = '⚡ Rétention maximale : intervalles très courts pour minimiser les oublis. Charge quotidienne plus soutenue.';
-              } else if (percent >= 90) {
-                advice = '🎯 Équilibre optimal (recommandé FSRS) : excellent compromis entre mémorisation solide et volume de révisions.';
-              } else if (percent >= 85) {
-                advice = '📖 Rythme standard : intervalles confortables avec tolérance modérée à l\'oubli.';
-              } else {
-                advice = '🏖️ Rythme détendu : intervalles espacés pour alléger la charge de travail si tu as peu de temps disponible.';
-              }
+          return SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 36),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // 1. ALGORITHME FSRS
+                SettingsSectionCard(
+                  emoji: '🧠',
+                  title: 'Algorithme FSRS',
+                  subtitle: 'Rétention $retentionPct% · Plafond ${settings.maxIntervalDays}j · $autoOptLabel',
+                  badgeText: '$retentionPct%',
+                  backgroundColor: const Color(0xFF262033),
+                  borderColor: const Color(0xFF6E579C),
+                  accentColor: Catppuccin.mauve,
+                  isExpanded: _expandedSections.contains('fsrs'),
+                  isLast: false,
+                  onToggle: () => _toggleSection('fsrs'),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // --- TAUX DE RÉTENTION FSRS ---
+                      Builder(
+                        builder: (context) {
+                          final settingsProvider = settings;
+                          final percent = settingsProvider.desiredRetentionPercent;
 
-              return Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: Catppuccin.mantle,
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(color: Catppuccin.surface0, width: 2.5),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const Text('🧠', style: TextStyle(fontSize: 24)),
-                        const SizedBox(width: 10),
-                        const Expanded(
-                          child: Text(
-                            'Taux de Rétention FSRS',
-                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Catppuccin.text),
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: Catppuccin.mauve.withValues(alpha: 0.15),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: Catppuccin.mauve, width: 2),
-                          ),
-                          child: Text(
-                            '$percent%',
-                            style: const TextStyle(
-                              color: Catppuccin.mauve,
-                              fontSize: 16,
-                              fontWeight: FontWeight.w900,
-                            ),
-                          ),
-                        ),
-                      ],
+                          String advice;
+                          if (percent >= 95) {
+                            advice = '⚡ Rétention maximale : intervalles très courts pour minimiser les oublis. Charge quotidienne plus soutenue.';
+                          } else if (percent >= 90) {
+                            advice = '🎯 Équilibre optimal (recommandé FSRS) : excellent compromis entre mémorisation solide et volume de révisions.';
+                          } else if (percent >= 85) {
+                            advice = '📖 Rythme standard : intervalles confortables avec tolérance modérée à l\'oubli.';
+                          } else {
+                            advice = '🏖️ Rythme détendu : intervalles espacés pour alléger la charge de travail si tu as peu de temps disponible.';
+                          }
+
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const Text('🧠', style: TextStyle(fontSize: 22)),
+                                  const SizedBox(width: 10),
+                                  const Expanded(
+                                    child: Text(
+                                      'Taux de Rétention FSRS',
+                                      style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Catppuccin.text),
+                                    ),
+                                  ),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: Catppuccin.mauve.withValues(alpha: 0.15),
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(color: Catppuccin.mauve, width: 2),
+                                    ),
+                                    child: Text(
+                                      '$percent%',
+                                      style: const TextStyle(
+                                        color: Catppuccin.mauve,
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w900,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                     ),
                     const SizedBox(height: 12),
                     const Text(
@@ -524,41 +557,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ],
                     ),
                   ],
-                ),
-              );
-            },
-          ),
-          const SizedBox(height: 24),
+                );
+              },
+            ),
+            const SizedBox(height: 18),
+            const Divider(color: Catppuccin.surface0),
+            const SizedBox(height: 14),
 
-          // --- AUTO-OPTIMISATION FSRS (STYLE ANKI) ---
-          Consumer<SettingsProvider>(
-            builder: (context, settingsProvider, _) {
-              final totalLogs = storage.reviewLogCount;
-              final multiDayLogs = storage.multiDayTransitionCount;
-              final canOptimize = totalLogs >= FsrsOptimizerService.minTotalReviews &&
-                  multiDayLogs >= FsrsOptimizerService.minMultiDayTransitions;
-              final isCustom = settingsProvider.hasCustomFsrsWeights;
-              final report = settingsProvider.lastOptimizationReport;
-              final progressRatio = ((totalLogs / FsrsOptimizerService.minTotalReviews)
-                      .clamp(0.0, 1.0) *
-                  0.5) +
-                  ((multiDayLogs / FsrsOptimizerService.minMultiDayTransitions)
-                      .clamp(0.0, 1.0) *
-                      0.5);
+            // --- AUTO-OPTIMISATION FSRS (STYLE ANKI) ---
+            Builder(
+              builder: (context) {
+                final settingsProvider = settings;
+                final totalLogs = storage.reviewLogCount;
+                final multiDayLogs = storage.multiDayTransitionCount;
+                final canOptimize = totalLogs >= FsrsOptimizerService.minTotalReviews &&
+                    multiDayLogs >= FsrsOptimizerService.minMultiDayTransitions;
+                final isCustom = settingsProvider.hasCustomFsrsWeights;
+                final report = settingsProvider.lastOptimizationReport;
+                final progressRatio = ((totalLogs / FsrsOptimizerService.minTotalReviews)
+                        .clamp(0.0, 1.0) *
+                    0.5) +
+                    ((multiDayLogs / FsrsOptimizerService.minMultiDayTransitions)
+                        .clamp(0.0, 1.0) *
+                        0.5);
 
-              return Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: Catppuccin.mantle,
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(color: Catppuccin.surface0, width: 2.5),
-                ),
-                child: Column(
+                return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
                       children: [
-                        const Text('🧬', style: TextStyle(fontSize: 24)),
+                        const Text('🧬', style: TextStyle(fontSize: 22)),
                         const SizedBox(width: 10),
                         const Expanded(
                           child: Text(
@@ -766,113 +794,46 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ],
                     ),
                   ],
+                );
+              },
+            ),
+                    ],
+                  ),
                 ),
-              );
-            },
-          ),
-          const SizedBox(height: 24),
 
-          // --- GESTES DE SWIPE CONFIGURABLES ---
-          Consumer<SettingsProvider>(
-            builder: (context, settingsProvider, _) {
-              final mapping = settingsProvider.swipeMapping;
-              return Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: Catppuccin.mantle,
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(color: Catppuccin.surface0, width: 2.5),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Row(
-                      children: [
-                        Text('👆', style: TextStyle(fontSize: 24)),
-                        SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            'Gestes de Swipe',
-                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Catppuccin.text),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      children: [
-                        TextButton.icon(
-                          onPressed: mapping == SwipeMapping.defaults
-                              ? null
-                              : () {
-                                  HapticFeedback.lightImpact();
-                                  settingsProvider.resetSwipeMapping();
-                                },
-                          icon: const Icon(Icons.restart_alt, size: 16),
-                          label: const Text('Par défaut', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                        ),
-                        TextButton.icon(
-                          onPressed: mapping.isAllDisabled
-                              ? null
-                              : () {
-                                  HapticFeedback.lightImpact();
-                                  settingsProvider.disableAllSwipes();
-                                },
-                          icon: const Icon(Icons.block_rounded, size: 16),
-                          label: const Text('Tout désactiver', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    const Text(
-                      'Associe chaque direction de swipe à une réponse FSRS, ou choisis « Aucun » pour la désactiver. Choisir une note déjà attribuée échange les deux directions.',
-                      style: TextStyle(color: Catppuccin.subtext, fontSize: 13, height: 1.4),
-                    ),
-                    const SizedBox(height: 14),
-                    for (final dir in const [
-                      SwipeDirection.right,
-                      SwipeDirection.left,
-                      SwipeDirection.up,
-                      SwipeDirection.down,
-                    ])
-                      _buildSwipeMappingRow(context, settingsProvider, dir),
-                  ],
-                ),
-              );
-            },
-          ),
-          const SizedBox(height: 24),
+                // 2. QUOTAS & SÉRIE QUOTIDIENNE
+                SettingsSectionCard(
+                  emoji: '🎯',
+                  title: 'Quotas & Série quotidienne',
+                  subtitle:
+                      'Streak ≥ ${settings.minCardsForStreak} cartes · ${settings.dailyReviewCardsLimit == 0 ? "Illimité" : "${settings.dailyReviewCardsLimit} rév./j"}',
+                  backgroundColor: const Color(0xFF1A2925),
+                  borderColor: const Color(0xFF4B8269),
+                  accentColor: Catppuccin.green,
+                  isExpanded: _expandedSections.contains('quotas'),
+                  isLast: false,
+                  onToggle: () => _toggleSection('quotas'),
+                  child: Builder(
+                    builder: (context) {
+                      final settingsProvider = settings;
+                      final newLimit = settingsProvider.dailyNewCardsLimit;
+                      final revLimit = settingsProvider.dailyReviewCardsLimit;
+                      final minNew = settingsProvider.dailyMinNewCards;
+                      final streakThreshold = settingsProvider.minCardsForStreak;
 
-          // --- LIMITES QUOTIDIENNES ---
-          Consumer<SettingsProvider>(
-            builder: (context, settingsProvider, _) {
-              final newLimit = settingsProvider.dailyNewCardsLimit;
-              final revLimit = settingsProvider.dailyReviewCardsLimit;
-              final minNew = settingsProvider.dailyMinNewCards;
-              final streakThreshold = settingsProvider.minCardsForStreak;
-
-              return Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: Catppuccin.mantle,
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(color: Catppuccin.surface0, width: 2.5),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Row(
-                      children: [
-                        Text('🎯', style: TextStyle(fontSize: 24)),
-                        SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            'Limites Quotidiennes',
-                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Catppuccin.text),
-                          ),
-                        ),
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Row(
+                            children: [
+                              Text('🎯', style: TextStyle(fontSize: 22)),
+                              SizedBox(width: 10),
+                              Expanded(
+                                child: Text(
+                                  'Limites Quotidiennes',
+                                  style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Catppuccin.text),
+                                ),
+                              ),
                       ],
                     ),
                     const SizedBox(height: 12),
@@ -1093,36 +1054,376 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ],
                     ),
                   ],
+                );
+              },
+            ),
                 ),
-              );
-            },
-          ),
-          const SizedBox(height: 24),
 
-          // --- STATISTIQUES DE L'ACCUEIL (1..3 SLOTS CONFIGURABLES) ---
-          Consumer<SettingsProvider>(
-            builder: (context, settingsProvider, _) {
-              final count = settingsProvider.dashboardStatCount;
-              final slots = settingsProvider.dashboardStatSlots;
+                // 3. MODES D'ENTRAÎNEMENT & SWIPES
+                SettingsSectionCard(
+                  emoji: '⚡',
+                  title: 'Modes d\'entraînement & Swipes',
+                  subtitle: 'QCM ${qcmSec}s · Time Attack $taLabel · Gestes',
+                  backgroundColor: const Color(0xFF2B221D),
+                  borderColor: const Color(0xFF8C6249),
+                  accentColor: Catppuccin.peach,
+                  isExpanded: _expandedSections.contains('modes'),
+                  isLast: false,
+                  onToggle: () => _toggleSection('modes'),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // --- MODE QCM (DURÉE BONNE RÉPONSE) ---
+                      Builder(
+                        builder: (context) {
+                          final settingsProvider = settings;
+                          final duration = settingsProvider.qcmGoodAnswerDuration;
+                          final durationLabel = '${duration.toStringAsFixed(1)}s';
 
-              return Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: Catppuccin.mantle,
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(color: Catppuccin.surface0, width: 2.5),
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const Text('⏱️', style: TextStyle(fontSize: 22)),
+                                  const SizedBox(width: 10),
+                                  const Expanded(
+                                    child: Text(
+                                      'QCM : Affichage Bonne Réponse',
+                                      style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Catppuccin.text),
+                                    ),
+                                  ),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: Catppuccin.peach.withValues(alpha: 0.15),
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(color: Catppuccin.peach, width: 2),
+                                    ),
+                                    child: Text(
+                                      durationLabel,
+                                      style: const TextStyle(
+                                        color: Catppuccin.peach,
+                                        fontSize: 15,
+                                        fontWeight: FontWeight.w900,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 12),
+                              const Text(
+                                'Durée d\'affichage en grand format de la bonne réponse en bas de l\'écran avant d\'enchaîner sur la carte suivante.',
+                                style: TextStyle(color: Catppuccin.subtext, fontSize: 13, height: 1.4),
+                              ),
+                              const SizedBox(height: 14),
+                              SliderTheme(
+                                data: SliderTheme.of(context).copyWith(
+                                  activeTrackColor: Catppuccin.peach,
+                                  inactiveTrackColor: Catppuccin.surface0,
+                                  thumbColor: Catppuccin.peach,
+                                  overlayColor: Catppuccin.peach.withValues(alpha: 0.2),
+                                ),
+                                child: Slider(
+                                  value: duration,
+                                  min: 0.5,
+                                  max: 3.0,
+                                  divisions: 25,
+                                  label: durationLabel,
+                                  onChanged: (val) {
+                                    HapticFeedback.selectionClick();
+                                    settingsProvider.setQcmGoodAnswerDuration(val);
+                                  },
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  _buildQcmDurationChip(context, settingsProvider, 0.5, '0.5s ⚡'),
+                                  _buildQcmDurationChip(context, settingsProvider, 1.0, '1.0s (défaut) 🎯'),
+                                  _buildQcmDurationChip(context, settingsProvider, 1.5, '1.5s 📖'),
+                                  _buildQcmDurationChip(context, settingsProvider, 2.0, '2.0s 🧘'),
+                                ],
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 18),
+                      const Divider(color: Catppuccin.surface0),
+                      const SizedBox(height: 14),
+
+                      // --- MODE TIME ATTACK (DURÉES & MAUVAISE RÉPONSE) ---
+                      Builder(
+                        builder: (context) {
+                          final settingsProvider = settings;
+                          final initialSec = settingsProvider.timeAttackInitialSeconds;
+                          final bonusSec = settingsProvider.timeAttackBonusSeconds;
+                          final initialLabel = settingsProvider.formatTimeAttackInitialLabel();
+                          final wrongMode = settingsProvider.timeAttackWrongAnswerMode;
+
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const Text('⚡', style: TextStyle(fontSize: 22)),
+                                  const SizedBox(width: 10),
+                                  const Expanded(
+                                    child: Text(
+                                      'Mode Time Attack',
+                                      style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Catppuccin.text),
+                                    ),
+                                  ),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: Catppuccin.peach.withValues(alpha: 0.15),
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(color: Catppuccin.peach, width: 1.5),
+                                    ),
+                                    child: Text(
+                                      '$initialLabel • +${bonusSec}s',
+                                      style: const TextStyle(
+                                        color: Catppuccin.peach,
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w900,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 12),
+                              const Text(
+                                'Configure le chronomètre initial, le bonus gagné et le comportement en cas de mauvaise réponse.',
+                                style: TextStyle(color: Catppuccin.subtext, fontSize: 13, height: 1.4),
+                              ),
+                              const SizedBox(height: 14),
+                              const Text(
+                                'En cas de mauvaise réponse',
+                                style: TextStyle(color: Catppuccin.text, fontWeight: FontWeight.bold, fontSize: 14),
+                              ),
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  for (final m in TimeAttackWrongAnswerMode.values)
+                                    ChoiceChip(
+                                      label: Text(
+                                        m == TimeAttackWrongAnswerMode.nextCard
+                                            ? 'Passer à la suivante'
+                                            : 'Réessayer jusqu\'à trouver',
+                                      ),
+                                      selected: wrongMode == m,
+                                      selectedColor: Catppuccin.peach,
+                                      backgroundColor: Catppuccin.surface0,
+                                      labelStyle: TextStyle(
+                                        color: wrongMode == m
+                                            ? Catppuccin.crust
+                                            : Catppuccin.text,
+                                        fontWeight: FontWeight.w800,
+                                        fontSize: 12.5,
+                                      ),
+                                      onSelected: (_) {
+                                        HapticFeedback.selectionClick();
+                                        settingsProvider.setTimeAttackWrongAnswerMode(m);
+                                      },
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                wrongMode == TimeAttackWrongAnswerMode.retryUntilCorrect
+                                    ? 'En mode Réessayer, un échec enregistre « À revoir » dès le 1er essai et te laisse trouver la bonne réponse.'
+                                    : 'Passe directement à la carte suivante après affichage de la bonne réponse.',
+                                style: const TextStyle(color: Catppuccin.subtext, fontSize: 12, height: 1.35),
+                              ),
+                              const SizedBox(height: 16),
+
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  const Text(
+                                    'Durée initiale',
+                                    style: TextStyle(color: Catppuccin.text, fontWeight: FontWeight.bold, fontSize: 14),
+                                  ),
+                                  Text(
+                                    initialLabel,
+                                    style: const TextStyle(color: Catppuccin.peach, fontWeight: FontWeight.w900, fontSize: 13.5),
+                                  ),
+                                ],
+                              ),
+                              Slider(
+                                value: initialSec.toDouble().clamp(30, 300),
+                                min: 30,
+                                max: 300,
+                                divisions: 18,
+                                activeColor: Catppuccin.peach,
+                                inactiveColor: Catppuccin.surface0,
+                                onChanged: (val) {
+                                  HapticFeedback.selectionClick();
+                                  final rounded = (val / 15).round() * 15;
+                                  settingsProvider.setTimeAttackInitialSeconds(rounded);
+                                },
+                              ),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                children: [
+                                  _buildQuotaPresetChip(currentValue: initialSec, targetValue: 60, label: '1 min', accent: Catppuccin.peach, onTap: settingsProvider.setTimeAttackInitialSeconds),
+                                  _buildQuotaPresetChip(currentValue: initialSec, targetValue: 120, label: '2 min 🎯', accent: Catppuccin.peach, onTap: settingsProvider.setTimeAttackInitialSeconds),
+                                  _buildQuotaPresetChip(currentValue: initialSec, targetValue: 180, label: '3 min', accent: Catppuccin.peach, onTap: settingsProvider.setTimeAttackInitialSeconds),
+                                  _buildQuotaPresetChip(currentValue: initialSec, targetValue: 300, label: '5 min', accent: Catppuccin.peach, onTap: settingsProvider.setTimeAttackInitialSeconds),
+                                ],
+                              ),
+
+                              const SizedBox(height: 16),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  const Text(
+                                    'Bonus bonne réponse',
+                                    style: TextStyle(color: Catppuccin.text, fontWeight: FontWeight.bold, fontSize: 14),
+                                  ),
+                                  Text(
+                                    '+${bonusSec}s',
+                                    style: const TextStyle(color: Catppuccin.green, fontWeight: FontWeight.w900, fontSize: 13.5),
+                                  ),
+                                ],
+                              ),
+                              Slider(
+                                value: bonusSec.toDouble().clamp(0, 30),
+                                min: 0,
+                                max: 30,
+                                divisions: 30,
+                                activeColor: Catppuccin.green,
+                                inactiveColor: Catppuccin.surface0,
+                                onChanged: (val) {
+                                  HapticFeedback.selectionClick();
+                                  settingsProvider.setTimeAttackBonusSeconds(val.round());
+                                },
+                              ),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 6,
+                                children: [
+                                  _buildQuotaPresetChip(currentValue: bonusSec, targetValue: 0, label: '+0s', accent: Catppuccin.green, onTap: settingsProvider.setTimeAttackBonusSeconds),
+                                  _buildQuotaPresetChip(currentValue: bonusSec, targetValue: 5, label: '+5s', accent: Catppuccin.green, onTap: settingsProvider.setTimeAttackBonusSeconds),
+                                  _buildQuotaPresetChip(currentValue: bonusSec, targetValue: 10, label: '+10s 🎯', accent: Catppuccin.green, onTap: settingsProvider.setTimeAttackBonusSeconds),
+                                  _buildQuotaPresetChip(currentValue: bonusSec, targetValue: 15, label: '+15s', accent: Catppuccin.green, onTap: settingsProvider.setTimeAttackBonusSeconds),
+                                ],
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 18),
+                      const Divider(color: Catppuccin.surface0),
+                      const SizedBox(height: 14),
+
+                      // --- GESTES DE SWIPE CONFIGURABLES ---
+                      Builder(
+                        builder: (context) {
+                          final settingsProvider = settings;
+                          final mapping = settingsProvider.swipeMapping;
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Row(
+                                children: [
+                                  Text('👆', style: TextStyle(fontSize: 22)),
+                                  SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      'Gestes de Swipe',
+                                      style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Catppuccin.text),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 4,
+                                children: [
+                                  TextButton.icon(
+                                    onPressed: mapping == SwipeMapping.defaults
+                                        ? null
+                                        : () {
+                                            HapticFeedback.lightImpact();
+                                            settingsProvider.resetSwipeMapping();
+                                          },
+                                    icon: const Icon(Icons.restart_alt, size: 16),
+                                    label: const Text('Par défaut', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                                  ),
+                                  TextButton.icon(
+                                    onPressed: mapping.isAllDisabled
+                                        ? null
+                                        : () {
+                                            HapticFeedback.lightImpact();
+                                            settingsProvider.disableAllSwipes();
+                                          },
+                                    icon: const Icon(Icons.block_rounded, size: 16),
+                                    label: const Text('Tout désactiver', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              const Text(
+                                'Associe chaque direction de swipe à une réponse FSRS, ou choisis « Aucun » pour la désactiver. Choisir une note déjà attribuée échange les deux directions.',
+                                style: TextStyle(color: Catppuccin.subtext, fontSize: 13, height: 1.4),
+                              ),
+                              const SizedBox(height: 14),
+                              for (final dir in const [
+                                SwipeDirection.right,
+                                SwipeDirection.left,
+                                SwipeDirection.up,
+                                SwipeDirection.down,
+                              ])
+                                _buildSwipeMappingRow(context, settingsProvider, dir),
+                            ],
+                          );
+                        },
+                      ),
+                    ],
+                  ),
                 ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Row(
-                      children: [
-                        Text('🏠', style: TextStyle(fontSize: 24)),
-                        SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            'Statistiques de l\'Accueil',
-                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Catppuccin.text),
+
+                // 4. INTERFACE & AFFICHAGE
+                SettingsSectionCard(
+                  emoji: '🎨',
+                  title: 'Interface & Affichage',
+                  subtitle: '${settings.dashboardStatCount} stats accueil · $orientLabel',
+                  backgroundColor: const Color(0xFF18262E),
+                  borderColor: const Color(0xFF4B8696),
+                  accentColor: Catppuccin.sky,
+                  isExpanded: _expandedSections.contains('display'),
+                  isLast: false,
+                  onToggle: () => _toggleSection('display'),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // --- STATISTIQUES DE L'ACCUEIL (1..3 SLOTS CONFIGURABLES) ---
+                      Builder(
+                        builder: (context) {
+                          final settingsProvider = settings;
+                          final count = settingsProvider.dashboardStatCount;
+                          final slots = settingsProvider.dashboardStatSlots;
+
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Row(
+                                children: [
+                                  Text('🏠', style: TextStyle(fontSize: 22)),
+                                  SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      'Statistiques de l\'Accueil',
+                                      style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Catppuccin.text),
                           ),
                         ),
                       ],
@@ -1202,37 +1503,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ),
                       ),
                   ],
-                ),
-              );
-            },
-          ),
-          const SizedBox(height: 24),
+                );
+              },
+            ),
+                      const SizedBox(height: 18),
+                      const Divider(color: Catppuccin.surface0),
+                      const SizedBox(height: 14),
 
-          // --- ORIENTATION DE L'ÉCRAN (VERROUILLAGE ROTATION) ---
-          Consumer<SettingsProvider>(
-            builder: (context, settingsProvider, _) {
-              final mode = settingsProvider.screenOrientationMode;
-              final isLocked = settingsProvider.isOrientationLocked;
+                      // --- ORIENTATION DE L'ÉCRAN (VERROUILLAGE ROTATION) ---
+                      Builder(
+                        builder: (context) {
+                          final settingsProvider = settings;
+                          final mode = settingsProvider.screenOrientationMode;
+                          final isLocked = settingsProvider.isOrientationLocked;
 
-              return Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: Catppuccin.mantle,
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(color: Catppuccin.surface0, width: 2.5),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const Text('📱', style: TextStyle(fontSize: 24)),
-                        const SizedBox(width: 10),
-                        const Expanded(
-                          child: Text(
-                            'Orientation de l\'écran',
-                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Catppuccin.text),
-                          ),
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const Text('📱', style: TextStyle(fontSize: 22)),
+                                  const SizedBox(width: 10),
+                                  const Expanded(
+                                    child: Text(
+                                      'Orientation de l\'écran',
+                                      style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Catppuccin.text),
+                                    ),
                         ),
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -1334,257 +1630,39 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     ],
                   ],
-                ),
-              );
-            },
-          ),
-          const SizedBox(height: 24),
-
-          // --- MODE COLLES (DURÉE BONNE RÉPONSE) ---
-          Consumer<SettingsProvider>(
-            builder: (context, settingsProvider, _) {
-              final duration = settingsProvider.qcmGoodAnswerDuration;
-              final durationLabel = '${duration.toStringAsFixed(1)}s';
-
-              return Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: Catppuccin.mantle,
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(color: Catppuccin.surface0, width: 2.5),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const Text('⏱️', style: TextStyle(fontSize: 24)),
-                        const SizedBox(width: 10),
-                        const Expanded(
-                          child: Text(
-                            'QCM : Affichage Bonne Réponse',
-                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Catppuccin.text),
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: Catppuccin.peach.withValues(alpha: 0.15),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: Catppuccin.peach, width: 2),
-                          ),
-                          child: Text(
-                            durationLabel,
-                            style: const TextStyle(
-                              color: Catppuccin.peach,
-                              fontSize: 16,
-                              fontWeight: FontWeight.w900,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'Durée d\'affichage en grand format de la bonne réponse en bas de l\'écran avant d\'enchaîner sur la carte suivante.',
-                      style: TextStyle(color: Catppuccin.subtext, fontSize: 13, height: 1.4),
-                    ),
-                    const SizedBox(height: 16),
-                    SliderTheme(
-                      data: SliderTheme.of(context).copyWith(
-                        activeTrackColor: Catppuccin.peach,
-                        inactiveTrackColor: Catppuccin.surface0,
-                        thumbColor: Catppuccin.peach,
-                        overlayColor: Catppuccin.peach.withValues(alpha: 0.2),
-                      ),
-                      child: Slider(
-                        value: duration,
-                        min: 0.5,
-                        max: 3.0,
-                        divisions: 25,
-                        label: durationLabel,
-                        onChanged: (val) {
-                          HapticFeedback.selectionClick();
-                          settingsProvider.setQcmGoodAnswerDuration(val);
-                        },
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        _buildQcmDurationChip(context, settingsProvider, 0.5, '0.5s ⚡'),
-                        _buildQcmDurationChip(context, settingsProvider, 1.0, '1.0s (défaut) 🎯'),
-                        _buildQcmDurationChip(context, settingsProvider, 1.5, '1.5s 📖'),
-                        _buildQcmDurationChip(context, settingsProvider, 2.0, '2.0s 🧘'),
-                      ],
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
-          const SizedBox(height: 24),
-
-          // --- MODE TIME ATTACK (DURÉES CONFIGURABLES) ---
-          Consumer<SettingsProvider>(
-            builder: (context, settingsProvider, _) {
-              final initialSec = settingsProvider.timeAttackInitialSeconds;
-              final bonusSec = settingsProvider.timeAttackBonusSeconds;
-              final initialLabel = settingsProvider.formatTimeAttackInitialLabel();
-
-              return Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: Catppuccin.mantle,
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(color: Catppuccin.surface0, width: 2.5),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const Text('⚡', style: TextStyle(fontSize: 24)),
-                        const SizedBox(width: 10),
-                        const Expanded(
-                          child: Text(
-                            'Mode Time Attack',
-                            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Catppuccin.text),
-                          ),
-                        ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: Catppuccin.peach.withValues(alpha: 0.15),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: Catppuccin.peach, width: 1.5),
-                          ),
-                          child: Text(
-                            '$initialLabel • +${bonusSec}s',
-                            style: const TextStyle(
-                              color: Catppuccin.peach,
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w900,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'Configure le chronomètre initial et le bonus gagné à chaque bonne réponse.',
-                      style: TextStyle(color: Catppuccin.subtext, fontSize: 13, height: 1.4),
-                    ),
-                    const SizedBox(height: 16),
-
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text(
-                          'Durée initiale',
-                          style: TextStyle(color: Catppuccin.text, fontWeight: FontWeight.bold, fontSize: 14),
-                        ),
-                        Text(
-                          initialLabel,
-                          style: const TextStyle(color: Catppuccin.peach, fontWeight: FontWeight.w900, fontSize: 13.5),
-                        ),
-                      ],
-                    ),
-                    Slider(
-                      value: initialSec.toDouble().clamp(30, 300),
-                      min: 30,
-                      max: 300,
-                      divisions: 18,
-                      activeColor: Catppuccin.peach,
-                      inactiveColor: Catppuccin.surface0,
-                      onChanged: (val) {
-                        HapticFeedback.selectionClick();
-                        final rounded = (val / 15).round() * 15;
-                        settingsProvider.setTimeAttackInitialSeconds(rounded);
-                      },
-                    ),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: [
-                        _buildQuotaPresetChip(currentValue: initialSec, targetValue: 60, label: '1 min', accent: Catppuccin.peach, onTap: settingsProvider.setTimeAttackInitialSeconds),
-                        _buildQuotaPresetChip(currentValue: initialSec, targetValue: 120, label: '2 min 🎯', accent: Catppuccin.peach, onTap: settingsProvider.setTimeAttackInitialSeconds),
-                        _buildQuotaPresetChip(currentValue: initialSec, targetValue: 180, label: '3 min', accent: Catppuccin.peach, onTap: settingsProvider.setTimeAttackInitialSeconds),
-                        _buildQuotaPresetChip(currentValue: initialSec, targetValue: 300, label: '5 min', accent: Catppuccin.peach, onTap: settingsProvider.setTimeAttackInitialSeconds),
-                      ],
-                    ),
-
-                    const SizedBox(height: 18),
-                    const Divider(color: Catppuccin.surface0),
-                    const SizedBox(height: 14),
-
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text(
-                          'Bonus bonne réponse',
-                          style: TextStyle(color: Catppuccin.text, fontWeight: FontWeight.bold, fontSize: 14),
-                        ),
-                        Text(
-                          '+${bonusSec}s',
-                          style: const TextStyle(color: Catppuccin.green, fontWeight: FontWeight.w900, fontSize: 13.5),
-                        ),
-                      ],
-                    ),
-                    Slider(
-                      value: bonusSec.toDouble().clamp(0, 30),
-                      min: 0,
-                      max: 30,
-                      divisions: 30,
-                      activeColor: Catppuccin.green,
-                      inactiveColor: Catppuccin.surface0,
-                      onChanged: (val) {
-                        HapticFeedback.selectionClick();
-                        settingsProvider.setTimeAttackBonusSeconds(val.round());
-                      },
-                    ),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 6,
-                      children: [
-                        _buildQuotaPresetChip(currentValue: bonusSec, targetValue: 0, label: '+0s', accent: Catppuccin.green, onTap: settingsProvider.setTimeAttackBonusSeconds),
-                        _buildQuotaPresetChip(currentValue: bonusSec, targetValue: 5, label: '+5s', accent: Catppuccin.green, onTap: settingsProvider.setTimeAttackBonusSeconds),
-                        _buildQuotaPresetChip(currentValue: bonusSec, targetValue: 10, label: '+10s 🎯', accent: Catppuccin.green, onTap: settingsProvider.setTimeAttackBonusSeconds),
-                        _buildQuotaPresetChip(currentValue: bonusSec, targetValue: 15, label: '+15s', accent: Catppuccin.green, onTap: settingsProvider.setTimeAttackBonusSeconds),
-                      ],
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
-          const SizedBox(height: 24),
-
-          // --- SAUVEGARDE & RESTAURATION (JSON v3 📦) ---
-          Container(
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              color: Catppuccin.mantle,
-              borderRadius: BorderRadius.circular(24),
-              border: Border.all(color: Catppuccin.surface0, width: 2.5),
+                );
+              },
             ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Row(
-                  children: [
-                    Text('📦', style: TextStyle(fontSize: 24)),
-                    SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'Sauvegarde & Migrations (JSON v5)',
-                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Catppuccin.text),
-                      ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
+
+                // 5. SAUVEGARDE & MIROIR JSON
+                SettingsSectionCard(
+                  emoji: '📦',
+                  title: 'Sauvegarde & Miroir JSON',
+                  subtitle: 'Export / Import JSON v5 & dossier miroir',
+                  backgroundColor: const Color(0xFF1B2234),
+                  borderColor: const Color(0xFF4E6AA8),
+                  accentColor: Catppuccin.blue,
+                  isExpanded: _expandedSections.contains('backup'),
+                  isLast: false,
+                  onToggle: () => _toggleSection('backup'),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Row(
+                        children: [
+                          Text('📦', style: TextStyle(fontSize: 22)),
+                          SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'Sauvegarde & Migrations (JSON v5)',
+                              style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Catppuccin.text),
+                            ),
+                          ),
+                        ],
+                      ),
                 const SizedBox(height: 12),
                 const Text(
                   'Exporte ou importe l\'intégralité de tes paquets, cartes, FSRS, historique d\'échecs et stats dans un fichier JSON universel.',
@@ -1651,93 +1729,84 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ],
             ),
           ),
-          const SizedBox(height: 24),
 
-          // --- NOTIFICATIONS BOX ---
-          Container(
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              color: Catppuccin.mantle,
-              borderRadius: BorderRadius.circular(24),
-              border: Border.all(color: Catppuccin.surface0, width: 2.5),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Row(
-                  children: [
-                    Text('🔔', style: TextStyle(fontSize: 24)),
-                    SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        'Rappels Streak & FSRS',
-                        style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Catppuccin.text),
+                // 6. NOTIFICATIONS & À PROPOS
+                SettingsSectionCard(
+                  emoji: '🔔',
+                  title: 'Notifications & À propos',
+                  subtitle: 'Rappels quotidiens · Kawaii Flashcards v1.9.0',
+                  backgroundColor: const Color(0xFF2A1D28),
+                  borderColor: const Color(0xFF874D66),
+                  accentColor: Catppuccin.pink,
+                  isExpanded: _expandedSections.contains('about'),
+                  isLast: true,
+                  onToggle: () => _toggleSection('about'),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Row(
+                        children: [
+                          Text('🔔', style: TextStyle(fontSize: 22)),
+                          SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'Rappels Streak & FSRS',
+                              style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Catppuccin.text),
+                            ),
+                          ),
+                        ],
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                const Text(
-                  'L\'application veille sur ta série 🔥 (rappel quotidien et alerte d\'urgence si 1 jour est sauté) et planifie des alertes quand des cartes arrivent à échéance selon ton rythme FSRS, sans vider la batterie.',
-                  style: TextStyle(color: Catppuccin.subtext, fontSize: 13, height: 1.4),
-                ),
-                const SizedBox(height: 20),
-                KawaiiButton.secondary(
-                  height: 48,
-                  onPressed: () async {
-                    await NotificationService().requestPermissions();
-                    await NotificationService().showTestNotification();
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          backgroundColor: Catppuccin.mantle,
-                          content: Text('⚡ Notification de test envoyée !', style: TextStyle(color: Catppuccin.green)),
-                        ),
-                      );
-                    }
-                  },
-                  child: const Text('Envoyer une notification test 🔔'),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 24),
-
-          // --- ABOUT BOX ---
-          Container(
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              color: Catppuccin.mantle,
-              borderRadius: BorderRadius.circular(24),
-              border: Border.all(color: Catppuccin.surface0, width: 2.5),
-            ),
-            child: const Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Text('⚡', style: TextStyle(fontSize: 24)),
-                    SizedBox(width: 10),
-                    Text(
-                      'À propos',
-                      style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: Catppuccin.text),
-                    ),
-                  ],
-                ),
-                SizedBox(height: 12),
-                Text(
-                  'Kawaii Flashcards v1.8.0\n'
-                  '• Écran d\'accueil 100 % responsive sans scroll (Portrait & Paysage 2 colonnes)\n'
-                  '• Verrouillage configurable de l\'orientation de l\'écran dans les Réglages\n'
-                  '• Camembert d\'état global des cartes & temps passé par jour (moyenne 7j)\n'
-                  '• Accueil personnalisable (1 à 3 slots) & Série QCM + Quotas/Boss unifiés\n'
-                  '• Auto-optimisation FSRS-4.5 (style Anki) + Migrations Zéro-Perte v5',
-                  style: TextStyle(color: Catppuccin.subtext, fontSize: 13, height: 1.5),
+                      const SizedBox(height: 12),
+                      const Text(
+                        'L\'application veille sur ta série 🔥 (rappel quotidien et alerte d\'urgence si 1 jour est sauté) et planifie des alertes quand des cartes arrivent à échéance selon ton rythme FSRS, sans vider la batterie.',
+                        style: TextStyle(color: Catppuccin.subtext, fontSize: 13, height: 1.4),
+                      ),
+                      const SizedBox(height: 16),
+                      KawaiiButton.secondary(
+                        height: 48,
+                        onPressed: () async {
+                          await NotificationService().requestPermissions();
+                          await NotificationService().showTestNotification();
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                backgroundColor: Catppuccin.mantle,
+                                content: Text('⚡ Notification de test envoyée !', style: TextStyle(color: Catppuccin.green)),
+                              ),
+                            );
+                          }
+                        },
+                        child: const Text('Envoyer une notification test 🔔'),
+                      ),
+                      const SizedBox(height: 18),
+                      const Divider(color: Catppuccin.surface0),
+                      const SizedBox(height: 14),
+                      const Row(
+                        children: [
+                          Text('⚡', style: TextStyle(fontSize: 22)),
+                          SizedBox(width: 10),
+                          Text(
+                            'À propos',
+                            style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold, color: Catppuccin.text),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      const Text(
+                        'Kawaii Flashcards v1.9.0\n'
+                        '• Réglages & Mes Paquets en cartes intercalaires empilées\n'
+                        '• Time Attack configurable (Passer ou Réessayer jusqu\'à trouver)\n'
+                        '• Objectifs progressifs & correction du % dans les Statistiques\n'
+                        '• Auto-optimisation FSRS-4.5 (style Anki) + Migrations Zéro-Perte v5',
+                        style: TextStyle(color: Catppuccin.subtext, fontSize: 13, height: 1.5),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
-          ),
-        ],
+          );
+        },
       ),
     );
   }

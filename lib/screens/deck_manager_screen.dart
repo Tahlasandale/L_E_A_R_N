@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -6,6 +7,22 @@ import '../providers/deck_provider.dart';
 import '../theme/catppuccin.dart';
 import '../widgets/kawaii_button.dart';
 import 'deck_detail_screen.dart';
+
+class _DeckStackTheme {
+  final Color bg;
+  final Color border;
+  final Color accent;
+  const _DeckStackTheme(this.bg, this.border, this.accent);
+}
+
+const List<_DeckStackTheme> _kDeckStackThemes = [
+  _DeckStackTheme(Color(0xFF1B2234), Color(0xFF4E6AA8), Catppuccin.blue),
+  _DeckStackTheme(Color(0xFF18262E), Color(0xFF4B8696), Catppuccin.sky),
+  _DeckStackTheme(Color(0xFF262033), Color(0xFF6E579C), Catppuccin.mauve),
+  _DeckStackTheme(Color(0xFF1A2925), Color(0xFF4B8269), Catppuccin.green),
+  _DeckStackTheme(Color(0xFF2B221D), Color(0xFF8C6249), Catppuccin.peach),
+  _DeckStackTheme(Color(0xFF2A1D28), Color(0xFF874D66), Catppuccin.pink),
+];
 
 class DeckManagerScreen extends StatelessWidget {
   const DeckManagerScreen({super.key});
@@ -222,138 +239,181 @@ class DeckManagerScreen extends StatelessWidget {
                 ],
               ),
             )
-          : ListView.builder(
-              itemCount: decks.length,
-              padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
-              itemBuilder: (context, index) {
-                final deck = decks[index];
-                final dueCount = deckProvider.getDueCardsCountForDeck(deck);
-                final totalCount = deck.allCards.length;
+          : SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 96),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: List.generate(decks.length, (index) {
+                  final deck = decks[index];
+                  final dueCount = deckProvider.getDueCardsCountForDeck(deck);
+                  final totalCount = deck.allCards.length;
+                  final isLast = index == decks.length - 1;
+                  final theme = _kDeckStackThemes[index % _kDeckStackThemes.length];
+                  final bg = deck.isActive ? theme.bg : const Color(0xFF15151E);
+                  final border = deck.isActive ? theme.border : const Color(0xFF282838);
+                  final accent = deck.isActive ? theme.accent : Catppuccin.overlay;
 
-                return Opacity(
-                  opacity: deck.isActive ? 1.0 : 0.65,
-                  child: Card(
-                    color: Catppuccin.mantle,
-                    margin: const EdgeInsets.symmetric(vertical: 8),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(22),
-                      side: BorderSide(
-                        color: deck.isActive ? Catppuccin.surface0 : Catppuccin.crust,
-                        width: 2.5,
-                      ),
-                    ),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(22),
-                      onTap: () {
-                        Navigator.push(
-                          context,
-                          MaterialPageRoute(
-                            builder: (_) => DeckDetailScreen(deck: deck),
-                          ),
-                        );
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.all(18.0),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Column(
+                  final trimmedName = deck.name.trim();
+                  final monogram = trimmedName.isEmpty
+                      ? '📚'
+                      : trimmedName
+                          .substring(0, math.min(2, trimmedName.length))
+                          .toUpperCase();
+
+                  final subtitle = deck.isActive
+                      ? '$totalCount cartes • $dueCount dus'
+                      : '$totalCount cartes • Inactif';
+
+                  return Align(
+                    alignment: Alignment.topCenter,
+                    heightFactor: isLast ? 1.0 : 0.78,
+                    child: Opacity(
+                      opacity: deck.isActive ? 1.0 : 0.75,
+                      child: Container(
+                        height: 112,
+                        decoration: BoxDecoration(
+                          color: bg,
+                          borderRadius: BorderRadius.circular(28),
+                          border: Border.all(color: border, width: 1.8),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.55),
+                              offset: const Offset(0, -8),
+                              blurRadius: 18,
+                            ),
+                          ],
+                        ),
+                        child: Material(
+                          color: Colors.transparent,
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(28),
+                            onTap: () {
+                              Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => DeckDetailScreen(deck: deck),
+                                ),
+                              );
+                            },
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 16, 10, 16),
+                              child: Row(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(
-                                    deck.name,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 18,
-                                      fontWeight: FontWeight.w900,
-                                      color: deck.isActive ? Catppuccin.text : Catppuccin.subtext,
+                                  Container(
+                                    width: 42,
+                                    height: 42,
+                                    decoration: BoxDecoration(
+                                      color: Catppuccin.crust.withValues(alpha: 0.75),
+                                      borderRadius: BorderRadius.circular(12),
+                                      border: Border.all(color: border, width: 1.2),
+                                    ),
+                                    alignment: Alignment.center,
+                                    child: Text(
+                                      monogram,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w900,
+                                        color: accent,
+                                        letterSpacing: 0.6,
+                                      ),
                                     ),
                                   ),
-                                  const SizedBox(height: 6),
-                                  Row(
-                                    children: [
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                                        decoration: BoxDecoration(
-                                          color: Catppuccin.blue.withValues(alpha: 0.15),
-                                          borderRadius: BorderRadius.circular(10),
-                                          border: Border.all(
-                                            color: Catppuccin.blue,
-                                            width: 1.5,
-                                          ),
-                                        ),
-                                        child: const Text(
-                                          'FSRS Jours 📆',
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          deck.name,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
                                           style: TextStyle(
-                                            fontSize: 10,
-                                            fontWeight: FontWeight.bold,
-                                            color: Catppuccin.blue,
+                                            fontSize: 17,
+                                            fontWeight: FontWeight.w900,
+                                            color: deck.isActive
+                                                ? Catppuccin.text
+                                                : Catppuccin.subtext,
                                           ),
                                         ),
-                                      ),
-                                      if (!deck.isActive) ...[
-                                        const SizedBox(width: 6),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                          decoration: BoxDecoration(
-                                            color: Catppuccin.surface0,
-                                            borderRadius: BorderRadius.circular(8),
-                                          ),
-                                          child: const Text(
-                                            '💤 Inactif',
-                                            style: TextStyle(
-                                              fontSize: 10,
-                                              fontWeight: FontWeight.bold,
-                                              color: Catppuccin.overlay,
-                                            ),
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          subtitle,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: deck.isActive
+                                                ? Catppuccin.subtext
+                                                : Catppuccin.overlay,
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
                                           ),
                                         ),
                                       ],
-                                      const SizedBox(width: 8),
-                                      Expanded(
-                                        child: Text(
-                                          '$totalCount cartes • $dueCount dus',
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            color: Catppuccin.subtext,
-                                            fontSize: 12,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
+                                    ),
+                                  ),
+                                  IconButton(
+                                    constraints: const BoxConstraints(
+                                      minWidth: 34,
+                                      minHeight: 34,
+                                    ),
+                                    padding: EdgeInsets.zero,
+                                    iconSize: 19,
+                                    icon: Icon(Icons.edit_outlined, color: accent),
+                                    tooltip: 'Modifier / Renommer le paquet',
+                                    onPressed: () => _showEditDeckDialog(context, deck),
+                                  ),
+                                  IconButton(
+                                    constraints: const BoxConstraints(
+                                      minWidth: 34,
+                                      minHeight: 34,
+                                    ),
+                                    padding: EdgeInsets.zero,
+                                    iconSize: 19,
+                                    icon: Icon(
+                                      deck.isActive
+                                          ? Icons.visibility
+                                          : Icons.visibility_off,
+                                      color: deck.isActive ? accent : Catppuccin.overlay,
+                                    ),
+                                    tooltip: deck.isActive
+                                        ? 'Rendre inactif'
+                                        : 'Rendre actif',
+                                    onPressed: () => _toggleDeckActive(context, deck),
+                                  ),
+                                  IconButton(
+                                    constraints: const BoxConstraints(
+                                      minWidth: 34,
+                                      minHeight: 34,
+                                    ),
+                                    padding: EdgeInsets.zero,
+                                    iconSize: 19,
+                                    icon: const Icon(
+                                      Icons.delete_outline,
+                                      color: Catppuccin.overlay,
+                                    ),
+                                    tooltip: 'Supprimer le paquet',
+                                    onPressed: () => _showDeleteDeckDialog(context, deck),
+                                  ),
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 7),
+                                    child: Icon(
+                                      Icons.chevron_right,
+                                      color: accent,
+                                      size: 20,
+                                    ),
                                   ),
                                 ],
                               ),
                             ),
-                            // Bouton Modifier
-                            IconButton(
-                              icon: const Icon(Icons.edit_outlined, color: Catppuccin.sky),
-                              tooltip: 'Modifier / Renommer le paquet',
-                              onPressed: () => _showEditDeckDialog(context, deck),
-                            ),
-                            // Bouton Actif / Inactif
-                            IconButton(
-                              icon: Icon(
-                                deck.isActive ? Icons.visibility : Icons.visibility_off,
-                                color: deck.isActive ? Catppuccin.sky : Catppuccin.overlay,
-                              ),
-                              tooltip: deck.isActive ? 'Rendre inactif' : 'Rendre actif',
-                              onPressed: () => _toggleDeckActive(context, deck),
-                            ),
-                            IconButton(
-                              icon: const Icon(Icons.delete_outline, color: Catppuccin.overlay),
-                              tooltip: 'Supprimer le paquet',
-                              onPressed: () => _showDeleteDeckDialog(context, deck),
-                            ),
-                            const Icon(Icons.chevron_right, color: Catppuccin.sky),
-                          ],
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                );
-              },
+                  );
+                }),
+              ),
             ),
       floatingActionButton: FloatingActionButton(
         backgroundColor: Catppuccin.blue,

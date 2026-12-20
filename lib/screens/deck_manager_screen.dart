@@ -266,23 +266,21 @@ class DeckManagerScreen extends StatelessWidget {
 
                   return Align(
                     alignment: Alignment.topCenter,
-                    heightFactor: isLast ? 1.0 : 0.78,
-                    child: Opacity(
-                      opacity: deck.isActive ? 1.0 : 0.75,
-                      child: Container(
-                        height: 112,
-                        decoration: BoxDecoration(
-                          color: bg,
-                          borderRadius: BorderRadius.circular(28),
-                          border: Border.all(color: border, width: 1.8),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.55),
-                              offset: const Offset(0, -8),
-                              blurRadius: 18,
-                            ),
-                          ],
-                        ),
+                    heightFactor: isLast ? 1.0 : 0.73,
+                    child: Container(
+                      height: 120,
+                      decoration: BoxDecoration(
+                        color: bg,
+                        borderRadius: BorderRadius.circular(28),
+                        border: Border.all(color: border, width: 1.8),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.55),
+                            offset: const Offset(0, -8),
+                            blurRadius: 18,
+                          ),
+                        ],
+                      ),
                         child: Material(
                           color: Colors.transparent,
                           child: InkWell(
@@ -410,8 +408,7 @@ class DeckManagerScreen extends StatelessWidget {
                           ),
                         ),
                       ),
-                    ),
-                  );
+                    );
                 }),
               ),
             ),

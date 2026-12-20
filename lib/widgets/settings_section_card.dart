@@ -32,7 +32,7 @@ class SettingsSectionCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final double factor = (isExpanded || isLast) ? 1.0 : 0.78;
+    final double factor = (isExpanded || isLast) ? 1.0 : 0.72;
 
     return Align(
       alignment: Alignment.topCenter,
@@ -66,7 +66,7 @@ class SettingsSectionCard extends StatelessWidget {
                 borderRadius: BorderRadius.circular(28),
                 onTap: onToggle,
                 child: SizedBox(
-                  height: 108,
+                  height: 116,
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(16, 16, 14, 16),
                     child: Row(

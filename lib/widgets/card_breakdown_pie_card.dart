@@ -80,7 +80,7 @@ class CardBreakdownPieCard extends StatelessWidget {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          '${stats.retentionPercent}%',
+                          pctOf(stats.knownCards),
                           style: const TextStyle(
                             color: Catppuccin.green,
                             fontWeight: FontWeight.w900,
@@ -88,7 +88,7 @@ class CardBreakdownPieCard extends StatelessWidget {
                           ),
                         ),
                         const Text(
-                          'retenues',
+                          'maîtrisées',
                           style: TextStyle(
                             color: Catppuccin.subtext,
                             fontSize: 10,
@@ -131,22 +131,15 @@ class CardBreakdownPieCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 12),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-            decoration: BoxDecoration(
-              color: Catppuccin.crust,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: Catppuccin.surface0),
-            ),
-            child: Text(
-              '📚 Total actif : $total cartes  •  ${stats.seenCards} déjà vues',
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                color: Catppuccin.subtext,
-                fontSize: 11.5,
-                fontWeight: FontWeight.bold,
-              ),
+          const Divider(height: 1, color: Catppuccin.surface0),
+          const SizedBox(height: 10),
+          Text(
+            '📚 Total actif : $total cartes  •  ${stats.seenCards} vues (${stats.retentionPercent}% retenues)',
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              color: Catppuccin.subtext,
+              fontSize: 11.5,
+              fontWeight: FontWeight.bold,
             ),
           ),
         ],

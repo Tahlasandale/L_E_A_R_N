@@ -1103,7 +1103,7 @@ class _QcmScreenState extends State<QcmScreen> {
     Color scoreColor;
 
     if (scorePercent >= 90) {
-      encouragement = '🤩 Parfait ! Tu maîtrises tes colles comme un chef !';
+      encouragement = '🤩 Parfait ! Tu maîtrises ce QCM comme un chef !';
       scoreColor = Catppuccin.green;
     } else if (scorePercent >= 70) {
       encouragement = '👏 Très bon travail ! Tu es bien affûté !';
@@ -1112,14 +1112,14 @@ class _QcmScreenState extends State<QcmScreen> {
       encouragement = '😊 Pas mal du tout ! Encore un petit effort.';
       scoreColor = Catppuccin.yellow;
     } else {
-      encouragement = '💪 Ne baisse pas les bras, refais un tour de colle !';
+      encouragement = '💪 Ne baisse pas les bras, refais une session QCM !';
       scoreColor = Catppuccin.peach;
     }
 
     return Scaffold(
       appBar: AppBar(
         title: Text(
-          _wasBossVictory ? '🏆 Boss Vaincu !' : 'Colle Terminée ! 🎯',
+          _wasBossVictory ? '🏆 Boss Vaincu !' : 'QCM Terminé ! 🎯',
           style: TextStyle(
             fontWeight: FontWeight.w900,
             color: _wasBossVictory ? Catppuccin.yellow : Catppuccin.sky,
@@ -1224,7 +1224,7 @@ class _QcmScreenState extends State<QcmScreen> {
               KawaiiButton.secondary(
                 height: 52,
                 onPressed: _restartColle,
-                child: const Text('Recommencer la colle 🔄'),
+                child: const Text('Recommencer le QCM 🔄'),
               ),
               const SizedBox(height: 14),
               KawaiiButton(

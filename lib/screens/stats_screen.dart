@@ -12,6 +12,7 @@ import '../providers/streak_provider.dart';
 import '../services/file_saver/file_saver.dart';
 import '../theme/catppuccin.dart';
 import '../widgets/card_breakdown_pie_card.dart';
+import '../widgets/stats_objectives_card.dart';
 import '../widgets/stats_story_card.dart';
 import '../widgets/weekly_time_chart_card.dart';
 
@@ -331,6 +332,17 @@ class _StatsScreenState extends State<StatsScreen> {
             averageSeconds: statsProvider.last7DaysAverageTimeSeconds(refNow),
             totalSeconds: statsProvider.last7DaysTotalTimeSeconds(refNow),
             todaySeconds: today.timeSpentSeconds,
+          ),
+
+          const SizedBox(height: 20),
+
+          // --- OBJECTIFS PROGRESSIFS ---
+          StatsObjectivesCard(
+            bestStreak: streakProvider.bestStreak,
+            totalReviews: statsProvider.totalReviewsAllTime,
+            knownCards: breakdown.knownCards,
+            bestQcmStreak: bestQcm,
+            bestTimeAttackScore: bestTA,
           ),
 
           const SizedBox(height: 20),

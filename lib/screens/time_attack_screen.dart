@@ -88,6 +88,8 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
   int _requeueSeq = 0;
 
   List<String> _currentChoices = [];
+  final Set<String> _eliminatedChoices = {};
+  bool _hasFailedCurrentCard = false;
   String? _selectedAnswer;
   String? _correctAnswer;
   late CardDirectionMode _directionMode;
@@ -178,6 +180,8 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
     setState(() {
       _currentChoices = choices;
       _correctAnswer = correct;
+      _eliminatedChoices.clear();
+      _hasFailedCurrentCard = false;
       _selectedAnswer = null;
       _isLocked = false;
       _showBigCorrectAnswer = false;
@@ -301,7 +305,7 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
   }
 
   void _handleAnswer(String choice) {
-    if (_isLocked || _isGameOver) return;
+    if (_isLocked || _isGameOver || _eliminatedChoices.contains(choice)) return;
 
     final storage = Provider.of<StorageService>(context, listen: false);
     final settingsProvider = Provider.of<SettingsProvider>(context, listen: false);
@@ -312,76 +316,108 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
     final card = item.card;
     final now = DateTime.now();
     final isCorrect = choice.trim() == _correctAnswer;
-    final wasNewCard = card.reps == 0;
-    final prevReps = card.reps;
-    final prevLast = card.lastReviewed;
-    double elapsedDays = 0.0;
-    if (prevLast != null) {
-      final today = DateTime(now.year, now.month, now.day);
-      final lastDay = DateTime(prevLast.year, prevLast.month, prevLast.day);
-      final diff = today.difference(lastDay).inDays;
-      elapsedDays = diff < 0 ? 0.0 : diff.toDouble();
-    }
-    final deckName = card.deck.value?.name ?? 'default';
-    final rating = isCorrect ? 4 : 1;
+    final wrongMode = settingsProvider.timeAttackWrongAnswerMode;
+    final isRetryMode =
+        wrongMode == TimeAttackWrongAnswerMode.retryUntilCorrect;
 
-    // Mise à jour FSRS immédiate + streak + stats (y compris mode Boss)
-    final today = DateTime(now.year, now.month, now.day);
-    final dueDay = DateTime(card.dueDate.year, card.dueDate.month, card.dueDate.day);
-    final isCardDue = !dueDay.isAfter(today);
+    // En mode « Réessayer jusqu'à trouver », on enregistre l'échec FSRS (rating 1)
+    // une seule fois dès le premier essai erroné, puis on laisse l'utilisateur
+    // continuer jusqu'à trouver la bonne réponse sans double pénalité.
+    final shouldRecordFsrs = !(isCorrect && _hasFailedCurrentCard) &&
+        !(!isCorrect && isRetryMode && _hasFailedCurrentCard);
 
-    if (!_isBossPhase || !isCorrect || isCardDue) {
-      final result = FsrsService.calculateNextReview(
-        reps: card.reps,
-        interval: card.interval,
-        ease: card.ease,
-        stability: card.hasFsrsState ? card.stability : null,
-        difficulty: card.hasFsrsState ? card.difficulty : null,
-        lapses: card.lapses,
-        lastReviewed: card.lastReviewed,
-        rating: rating,
-        desiredRetention: settingsProvider.desiredRetention,
-        maxIntervalDays: settingsProvider.maxIntervalDays,
-        weights: settingsProvider.fsrsWeights,
-        referenceTime: now,
-      );
-      card.reps = result.reps;
-      card.interval = result.interval;
-      card.ease = result.ease;
-      card.stability = result.stability;
-      card.difficulty = result.difficulty;
-      card.lapses = result.lapses;
-      card.dueDate = result.dueDate;
-      card.lastReviewed = now;
-    } else {
-      card.ease = double.parse((card.ease + 0.05).clamp(1.3, 3.0).toStringAsFixed(2));
-      if (card.hasFsrsState) {
-        card.difficulty = (card.difficulty - 0.15).clamp(1.0, 10.0);
+    if (shouldRecordFsrs) {
+      final wasNewCard = card.reps == 0;
+      final prevReps = card.reps;
+      final prevLast = card.lastReviewed;
+      double elapsedDays = 0.0;
+      if (prevLast != null) {
+        final today = DateTime(now.year, now.month, now.day);
+        final lastDay = DateTime(prevLast.year, prevLast.month, prevLast.day);
+        final diff = today.difference(lastDay).inDays;
+        elapsedDays = diff < 0 ? 0.0 : diff.toDouble();
       }
-      card.lastReviewed = now;
-    }
-    if (!isCorrect) {
-      card.recordFail(now: now);
+      final deckName = card.deck.value?.name ?? 'default';
+      final rating = isCorrect ? 4 : 1;
+
+      final today = DateTime(now.year, now.month, now.day);
+      final dueDay =
+          DateTime(card.dueDate.year, card.dueDate.month, card.dueDate.day);
+      final isCardDue = !dueDay.isAfter(today);
+
+      if (!_isBossPhase || !isCorrect || isCardDue) {
+        final result = FsrsService.calculateNextReview(
+          reps: card.reps,
+          interval: card.interval,
+          ease: card.ease,
+          stability: card.hasFsrsState ? card.stability : null,
+          difficulty: card.hasFsrsState ? card.difficulty : null,
+          lapses: card.lapses,
+          lastReviewed: card.lastReviewed,
+          rating: rating,
+          desiredRetention: settingsProvider.desiredRetention,
+          maxIntervalDays: settingsProvider.maxIntervalDays,
+          weights: settingsProvider.fsrsWeights,
+          referenceTime: now,
+        );
+        card.reps = result.reps;
+        card.interval = result.interval;
+        card.ease = result.ease;
+        card.stability = result.stability;
+        card.difficulty = result.difficulty;
+        card.lapses = result.lapses;
+        card.dueDate = result.dueDate;
+        card.lastReviewed = now;
+      } else {
+        card.ease =
+            double.parse((card.ease + 0.05).clamp(1.3, 3.0).toStringAsFixed(2));
+        if (card.hasFsrsState) {
+          card.difficulty = (card.difficulty - 0.15).clamp(1.0, 10.0);
+        }
+        card.lastReviewed = now;
+      }
+      if (!isCorrect) {
+        card.recordFail(now: now);
+      }
+
+      storage.saveCard(card);
+      storage.appendReviewLog(
+        ReviewLogEntry(
+          cardKey: StorageService.buildCardKey(deckName, card.front),
+          timestampMs: now.toUtc().millisecondsSinceEpoch,
+          rating: rating,
+          elapsedDays: elapsedDays,
+          prevReps: prevReps,
+          source: _isBossPhase ? 'boss' : 'time_attack',
+        ),
+      );
+      statsProvider.recordReview(
+          rating: rating, wasNewCard: wasNewCard, nowOverride: now);
+      final todayReviewed = statsProvider.getStatsForDate(now).reviewedCount;
+      streakProvider.recordReview(
+        nowOverride: now,
+        todayReviewedCount: todayReviewed,
+        minCardsForStreak: settingsProvider.minCardsForStreak,
+      );
     }
 
-    storage.saveCard(card);
-    storage.appendReviewLog(
-      ReviewLogEntry(
-        cardKey: StorageService.buildCardKey(deckName, card.front),
-        timestampMs: now.toUtc().millisecondsSinceEpoch,
-        rating: rating,
-        elapsedDays: elapsedDays,
-        prevReps: prevReps,
-        source: _isBossPhase ? 'boss' : 'time_attack',
-      ),
-    );
-    statsProvider.recordReview(rating: rating, wasNewCard: wasNewCard, nowOverride: now);
-    final todayReviewed = statsProvider.getStatsForDate(now).reviewedCount;
-    streakProvider.recordReview(
-      nowOverride: now,
-      todayReviewedCount: todayReviewed,
-      minCardsForStreak: settingsProvider.minCardsForStreak,
-    );
+    if (!isCorrect && isRetryMode) {
+      HapticFeedback.mediumImpact();
+      final isFirstFail = !_hasFailedCurrentCard;
+      setState(() {
+        _eliminatedChoices.add(choice);
+        _zoomedChoice = null;
+        if (isFirstFail) {
+          _hasFailedCurrentCard = true;
+          _answeredCount++;
+          _combo = 0;
+          if (_isBossPhase) {
+            _bossMissNonce++;
+          }
+        }
+      });
+      return;
+    }
 
     if (_isBossPhase) {
       if (isCorrect) {
@@ -401,20 +437,23 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
     if (isCorrect) {
       HapticFeedback.lightImpact();
       _bonusPopupTimer?.cancel();
+      final countAsCleanWin = !_hasFailedCurrentCard;
       setState(() {
         _isLocked = true;
         _zoomedChoice = null;
         _selectedAnswer = choice;
-        if (_bonusTimeMs > 0) {
-          _remainingMs += _bonusTimeMs;
-          _showBonusPopup = true;
+        if (countAsCleanWin) {
+          if (_bonusTimeMs > 0) {
+            _remainingMs += _bonusTimeMs;
+            _showBonusPopup = true;
+          }
+          _score++;
+          _answeredCount++;
+          _combo++;
+          if (_combo > _bestCombo) _bestCombo = _combo;
         }
-        _score++;
-        _answeredCount++;
-        _combo++;
-        if (_combo > _bestCombo) _bestCombo = _combo;
       });
-      if (_bonusTimeMs > 0) {
+      if (countAsCleanWin && _bonusTimeMs > 0) {
         _bonusPopupTimer = Timer(const Duration(milliseconds: 700), () {
           if (mounted) setState(() => _showBonusPopup = false);
         });
@@ -1213,6 +1252,7 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
     Color bg = Catppuccin.mantle;
     Color border = Catppuccin.surface0;
     Color textCol = Catppuccin.text;
+    final isEliminated = _eliminatedChoices.contains(choice);
 
     if (_isLocked) {
       if (choice.trim() == _correctAnswer) {
@@ -1223,13 +1263,23 @@ class _TimeAttackScreenState extends State<TimeAttackScreen> {
         bg = Catppuccin.red;
         border = const Color(0xFFD20F39);
         textCol = Catppuccin.crust;
+      } else if (isEliminated) {
+        bg = Catppuccin.red.withValues(alpha: 0.14);
+        border = Catppuccin.red.withValues(alpha: 0.45);
+        textCol = Catppuccin.subtext;
       }
+    } else if (isEliminated) {
+      bg = Catppuccin.red.withValues(alpha: 0.16);
+      border = Catppuccin.red.withValues(alpha: 0.6);
+      textCol = Catppuccin.subtext;
     }
 
+    final isDisabled = _isLocked || isEliminated;
+
     return GestureDetector(
-      onTap: _isLocked ? null : () => _handleAnswer(choice),
+      onTap: isDisabled ? null : () => _handleAnswer(choice),
       onLongPressStart: (_) {
-        if (_isLocked) return;
+        if (isDisabled) return;
         HapticFeedback.mediumImpact();
         setState(() => _zoomedChoice = choice);
       },

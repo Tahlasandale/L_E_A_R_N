@@ -123,6 +123,27 @@ extension ScreenOrientationModeX on ScreenOrientationMode {
   }
 }
 
+enum TimeAttackWrongAnswerMode {
+  nextCard,
+  retryUntilCorrect,
+}
+
+extension TimeAttackWrongAnswerModeX on TimeAttackWrongAnswerMode {
+  String get storageName => name;
+
+  String get label => switch (this) {
+        TimeAttackWrongAnswerMode.nextCard => 'Carte suivante',
+        TimeAttackWrongAnswerMode.retryUntilCorrect => 'Réessayer',
+      };
+
+  static TimeAttackWrongAnswerMode fromStorageName(String? raw) {
+    for (final m in TimeAttackWrongAnswerMode.values) {
+      if (m.name == raw) return m;
+    }
+    return TimeAttackWrongAnswerMode.nextCard;
+  }
+}
+
 class SettingsProvider with ChangeNotifier {
   final String? customDirectoryPath;
   final bool enablePersistence;
@@ -147,6 +168,8 @@ class SettingsProvider with ChangeNotifier {
   FsrsOptimizationReport? _lastOptimizationReport;
   int _timeAttackInitialSeconds = 120; // Durée initiale Time Attack (30..300s)
   int _timeAttackBonusSeconds = 10; // Bonus par bonne réponse Time Attack (0..30s)
+  TimeAttackWrongAnswerMode _timeAttackWrongAnswerMode =
+      TimeAttackWrongAnswerMode.nextCard;
   int _minCardsForStreak = 1; // Cartes minimales vues/jour pour valider la streak (1..50)
   int _dailyMinNewCards = 0; // Minimum de nouvelles cartes prioritaires/jour (0..100)
   int _dashboardStatCount = 3; // Nombre de stats affichées sur l'Accueil (1..3)
@@ -181,6 +204,8 @@ class SettingsProvider with ChangeNotifier {
   FsrsOptimizationReport? get lastOptimizationReport => _lastOptimizationReport;
   int get timeAttackInitialSeconds => _timeAttackInitialSeconds;
   int get timeAttackBonusSeconds => _timeAttackBonusSeconds;
+  TimeAttackWrongAnswerMode get timeAttackWrongAnswerMode =>
+      _timeAttackWrongAnswerMode;
   int get minCardsForStreak => _minCardsForStreak;
   int get dailyMinNewCards => _dailyMinNewCards;
   int get dashboardStatCount => _dashboardStatCount;
@@ -244,6 +269,7 @@ class SettingsProvider with ChangeNotifier {
       'autoOptimizeFsrs': _autoOptimizeFsrs,
       'timeAttackInitialSeconds': _timeAttackInitialSeconds,
       'timeAttackBonusSeconds': _timeAttackBonusSeconds,
+      'timeAttackWrongAnswerMode': _timeAttackWrongAnswerMode.storageName,
       'minCardsForStreak': _minCardsForStreak,
       'dailyMinNewCards': _dailyMinNewCards,
       'dashboardStatCount': _dashboardStatCount,
@@ -328,6 +354,11 @@ class SettingsProvider with ChangeNotifier {
         data['timeAttackBonusSeconds'] is num) {
       _timeAttackBonusSeconds =
           (data['timeAttackBonusSeconds'] as num).toInt().clamp(0, 30);
+    }
+    if (data.containsKey('timeAttackWrongAnswerMode') &&
+        data['timeAttackWrongAnswerMode'] is String) {
+      _timeAttackWrongAnswerMode = TimeAttackWrongAnswerModeX.fromStorageName(
+          data['timeAttackWrongAnswerMode'] as String);
     }
     if (data.containsKey('minCardsForStreak') &&
         data['minCardsForStreak'] is num) {
@@ -435,6 +466,15 @@ class SettingsProvider with ChangeNotifier {
   /// Met à jour le bonus par bonne réponse du mode Time Attack (0..30 secondes)
   Future<void> setTimeAttackBonusSeconds(int seconds) async {
     _timeAttackBonusSeconds = seconds.clamp(0, 30);
+    notifyListeners();
+    await _saveSettings();
+  }
+
+  /// Met à jour le comportement sur mauvaise réponse en Time Attack
+  Future<void> setTimeAttackWrongAnswerMode(
+      TimeAttackWrongAnswerMode mode) async {
+    if (_timeAttackWrongAnswerMode == mode) return;
+    _timeAttackWrongAnswerMode = mode;
     notifyListeners();
     await _saveSettings();
   }
